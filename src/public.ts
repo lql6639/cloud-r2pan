@@ -7,6 +7,8 @@ import { errorPage, json } from "./pages";
 import { hmacHex, sha256Hex, randomHex, safeEqual, decryptSecret } from "./crypto";
 import { verifyOAuthSession } from "./oauth";
 import { createStorageProvider, type StorageProvider } from "./storage";
+import { createZipStream, ZIP_MAX_BYTES } from "./zip";
+import { FOLDER_MIME, folderPrefix, listFolderFiles } from "./folders";
 
 /** 懒加载 StorageProvider —— 和 admin.ts 类似 */
 let _storagePromise: Promise<StorageProvider> | null = null;
@@ -266,9 +268,19 @@ export async function handleShareInfo(req: Request, env: Env, token: string): Pr
 
   return json({
     status,
+    kind: row.folder_path ? "folder" : "file",
     name: row.name,
     size: row.size,
     mime: row.mime,
+    // 文件夹分享：返回目录清单供分享页渲染（path 为去掉目录前缀的相对路径）
+    files: row.folder_path
+      ? (await listFolderFiles(env, row.folder_path)).map((f) => ({
+          id: f.id,
+          path: f.name.slice(folderPrefix(row.folder_path!).length),
+          size: f.size,
+          mime: f.mime,
+        }))
+      : undefined,
     downloads: row.download_count,
     created_at: row.created_at,
     expires_at: row.expires_at,
@@ -310,15 +322,29 @@ export async function handleShareInfo(req: Request, env: Env, token: string): Pr
 }
 
 async function getShare(env: Env, token: string): Promise<ShareWithFile | null> {
-  return await env.db.prepare(
+  const row = await env.db.prepare(
     `SELECT s.id, s.file_id, s.created_at, s.expires_at, s.max_downloads, s.download_count,
             s.max_previews, s.preview_count, s.revoked, s.password_hash,
-            s.download_name, f.key, f.name, f.size, f.mime
-     FROM shares s JOIN files f ON f.id = s.file_id
+            s.download_name, s.folder_path, f.key, f.name, f.size, f.mime
+     FROM shares s LEFT JOIN files f ON f.id = s.file_id
      WHERE s.id = ?1`
   )
     .bind(token)
     .first<ShareWithFile>();
+  if (!row) return null;
+  // 文件夹分享：file_id 为空串，name/size/mime 由目录聚合而来
+  if (row.folder_path) {
+    const prefix = folderPrefix(row.folder_path);
+    const agg = await env.db
+      .prepare("SELECT COUNT(*) AS n, COALESCE(SUM(size), 0) AS total FROM files WHERE substr(name, 1, ?1) = ?2")
+      .bind(prefix.length, prefix)
+      .first<{ n: number; total: number }>();
+    row.name = row.folder_path;
+    row.size = agg?.total ?? 0;
+    row.mime = FOLDER_MIME;
+    row.key = "";
+  }
+  return row;
 }
 
 /** 从 direct_links 表查直链记录（独立表、独立 token） */
@@ -497,6 +523,25 @@ export async function handleDownload(
           { siteTitle: settings.siteTitle });
       }
     }
+  }
+
+  // 文件夹分享：带 ?f=<fileId> 下单个文件，否则整包 zip
+  if (row.folder_path) {
+    const wantFile = new URL(req.url).searchParams.get("f");
+    if (wantFile) {
+      const prefix = folderPrefix(row.folder_path);
+      const file = await env.db
+        .prepare("SELECT id, key, name, size, mime FROM files WHERE id = ?1 AND substr(name, 1, ?2) = ?3")
+        .bind(wantFile, prefix.length, prefix)
+        .first<{ id: string; key: string; name: string; size: number; mime: string }>();
+      if (!file)
+        return errorPage(req, 404, { zh: "文件不存在", en: "File Not Found" },
+          { zh: "该文件可能已从分享中移除。", en: "This file may have been removed from the share." });
+      return streamFile(req, env, ctx,
+        { file_id: file.id, key: file.key, name: file.name, size: file.size, mime: file.mime, download_name: row.download_name },
+        token, "share");
+    }
+    return streamFolderZip(req, env, ctx, row, token);
   }
 
   return streamFile(req, env, ctx, row, token, "share");
@@ -698,6 +743,94 @@ async function streamFile(
   );
 
   return new Response(obj.body, { status: range ? 206 : 200, headers });
+}
+
+/* ════════════════════════════════════════════════════════════════════
+ * streamFolderZip —— 文件夹整包下载
+ * 把目录下所有文件按相对路径流式打成 ZIP（store，不压缩，边读边出）。
+ * 门禁（封禁/过期/次数/密码/OAuth/Turnstile/限额）已由 handleDownload 统一处理。
+ * ════════════════════════════════════════════════════════════════════ */
+async function streamFolderZip(
+  req: Request,
+  env: Env,
+  ctx: ExecutionContext,
+  row: ShareWithFile,
+  token: string
+): Promise<Response> {
+  const folderPath = row.folder_path ?? "";
+  const prefix = folderPrefix(folderPath);
+  const files = await listFolderFiles(env, folderPath);
+  if (!files.length)
+    return errorPage(req, 404, { zh: "文件夹为空", en: "Empty Folder" },
+      { zh: "该文件夹下的文件都已被删除。", en: "All files in this folder have been removed." });
+
+  const total = files.reduce((s, f) => s + f.size, 0);
+  if (total > ZIP_MAX_BYTES)
+    return errorPage(req, 413, { zh: "文件夹过大", en: "Folder Too Large" },
+      { zh: "单次打包下载上限为 4 GB，请到管理后台分批下载。", en: "Single zip download is limited to 4 GB." });
+
+  const st = await storage(env);
+  const baseName = (row.download_name || folderPath.split("/").pop() || "folder").replace(/[\\/]/g, "_");
+  const zipName = baseName.endsWith(".zip") ? baseName : `${baseName}.zip`;
+
+  const headers = new Headers();
+  headers.set("content-type", "application/zip");
+  headers.set("cache-control", "no-store");
+  headers.set("content-disposition", `attachment; filename*=UTF-8''${encodeURIComponent(zipName)}`);
+  const { addSecurityHeaders } = await import("./pages");
+  addSecurityHeaders(headers, { isDownload: true });
+  if (req.method === "HEAD") return new Response(null, { status: 200, headers });
+
+  const stream = createZipStream(
+    files.map((f) => ({ key: f.key, name: f.name.slice(prefix.length), size: f.size })),
+    async (key) => {
+      const obj = await st.get(key);
+      return obj ? (obj.body as ReadableStream<Uint8Array>) : null;
+    }
+  );
+
+  const ip = clientIp(req);
+  const ua = req.headers.get("user-agent") ?? "";
+  const country = req.headers.get("cf-ipcountry") ?? "";
+  const settings = await getSettings(env);
+  const urlCode = new URL(req.url).searchParams.get("code");
+  const headerCode = req.headers.get("x-activation-code");
+  const activationCode = (urlCode || headerCode || "").trim().toUpperCase() || null;
+
+  ctx.waitUntil(
+    (async () => {
+      const codeRow = activationCode ? await findCodeByString(env, activationCode) : null;
+      const { browser, os } = parseUA(ua);
+      if (env.analytics) {
+        try {
+          env.analytics.writeDataPoint({
+            blobs: [
+              country, zipName, browser, os, token,
+              codeRow?.code ?? "none",
+              req.headers.get("cf-ip-latitude") ?? "",
+              req.headers.get("cf-ip-longitude") ?? "",
+              settings.storageProvider || "r2",
+            ],
+            doubles: [total, 1],
+            indexes: [token],
+          });
+        } catch { /* ignore */ }
+      }
+      await env.db.prepare(
+        `INSERT INTO download_logs(share_id, file_id, file_name, ip, ua, browser, os, country, bytes, created_at, activation_code)
+         VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)`
+      )
+        .bind(token, folderPath, zipName, ip, ua.slice(0, 500), browser, os, country, total, Date.now(), codeRow?.code ?? null)
+        .run();
+      await addTraffic(env, total);
+      if (codeRow) {
+        const dr = await deductQuota(env, codeRow, total);
+        if (!dr.ok) console.warn(`[code-decline] code=${codeRow.code} reason=${dr.reason} msg=${dr.message}`);
+      }
+    })()
+  );
+
+  return new Response(stream, { status: 200, headers });
 }
 
 /* ════════════════════════════════════════════════════════════════════

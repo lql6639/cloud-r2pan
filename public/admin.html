@@ -457,6 +457,10 @@ body {
 .dropzone .d { margin-top: 6px; font-size: 12.5px; color: var(--text-3); }
 .dropzone .dz-actions { margin-top: 14px; display: flex; gap: 10px; justify-content: center; flex-wrap: wrap; }
 .dropzone .dz-actions .btn { position: relative; z-index: 1; }
+.btn-tiny { border: none; background: transparent; color: var(--text-3); cursor: pointer;
+  font-size: 12px; padding: 0 4px; line-height: 1; }
+.btn-tiny:hover { color: var(--text); }
+.dim-note { color: var(--text-3); font-size: 12px; margin-left: 8px; }
 .upload-item .name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .upload-item.done .prog i { background: linear-gradient(90deg,#34d399,#10b981); }
 .upload-item { display: flex; align-items: center; gap: 12px; padding: 12px 16px; margin-top: 10px;
@@ -687,6 +691,12 @@ const I18N = {
     dropDescBig: '≤100 MB 直传 · 更大文件自动分片上传 · 支持整目录上传（可在设置中关闭）',
     pickFiles: '选择文件', pickFolder: '选择文件夹',
     folderEmpty: '文件夹是空的，没有可上传的文件',
+    filesUnit: '个文件', downloadZip: '打包下载',
+    deleteFolderT: '删除整个文件夹',
+    deleteFolderD: '将删除「{name}」及其中的 {n} 个文件（含已建的分享），不可恢复。确定继续？',
+    folderDeleted: '文件夹已删除',
+    shareFolderTitle: '分享整个文件夹',
+    shareFolderSub: '访客打开链接后能看到「{name}」里的文件清单，并可整包下载为 zip',
     folderDone: '已上传 {n} 个文件', folderFail: '{n} 个文件上传失败',
     folderPartial: '上传完成 {ok} 个 · 失败 {bad} 个 · 跳过 {skip} 个',
     nFiles: '{n} 个文件',
@@ -1149,6 +1159,12 @@ const I18N = {
     dropDescBig: '≤100 MB direct upload · Larger files auto-chunked · Whole folders supported (toggle in Settings)',
     pickFiles: 'Choose files', pickFolder: 'Choose folder',
     folderEmpty: 'The folder is empty — nothing to upload',
+    filesUnit: 'files', downloadZip: 'Download zip',
+    deleteFolderT: 'Delete folder',
+    deleteFolderD: 'This removes "{name}" and its {n} files (including their shares). It cannot be undone.',
+    folderDeleted: 'Folder deleted',
+    shareFolderTitle: 'Share folder',
+    shareFolderSub: 'Visitors can browse the files in "{name}" and download them all as a zip',
     folderDone: '{n} files uploaded', folderFail: '{n} files failed',
     folderPartial: 'Uploaded {ok} · Failed {bad} · Skipped {skip}',
     nFiles: '{n} files',
@@ -2609,32 +2625,132 @@ async function loadFiles(){
 }
 
 /* 只重绘文件表格，上传区与进度卡保持不动（否则上传中列表刷新会清空进度） */
+let _lastFiles = [];
+const _openFolders = new Set();   // 已展开的目录路径（内存态，切 Tab 后重置）
+
 async function refreshFilesTable(){
   const box = $('#files-table');
   if(!box) return;
   const { files } = await api('/api/admin/files');
+  _lastFiles = files || [];
   box.innerHTML = `
-      <div class="section-title"><h2>📁 ${esc(t('allFiles'))}（${files.length}）</h2></div>
-      ${files.length ? `
-      <div style="overflow-x:auto"><table class="tbl">
-        <thead><tr><th style="width:44px"></th><th>${esc(t('colName'))}</th><th>${esc(t('colSize'))}</th><th>${esc(t('colShareCount'))}</th><th>${esc(t('colDownloads'))}</th><th>${esc(t('colUploaded'))}</th><th style="width:170px">${esc(t('colActions'))}</th></tr></thead>
-        <tbody>${files.map(f => `
-          <tr>
-            <td>${ficon(f.name)}</td>
-            <td class="name-cell" title="${esc(f.name)}">${esc(f.name)}</td>
-            <td class="num">${fmtSize(f.size)}</td>
-            <td class="num">${f.share_count}</td>
-            <td class="num">${f.download_count}</td>
-            <td class="num">${fmtTime(f.uploaded_at)}</td>
-            <td><div class="actions-cell">
-              <button class="btn sm primary" data-share="${f.id}">${esc(t('createShare'))}</button>
-              <button class="btn sm" data-direct="${f.id}" style="background:rgba(250,204,21,0.15);border-color:rgba(250,204,21,0.35);color:#fde68a">${esc(t('createDirect'))}</button>
-              <button class="btn sm danger" data-del="${f.id}" data-name="${esc(f.name)}">${esc(t('del'))}</button>
-            </div></td>
-          </tr>`).join('')}
-        </tbody>
+      <div class="section-title"><h2>📁 ${esc(t('allFiles'))}（${_lastFiles.length}）</h2></div>
+      ${_lastFiles.length ? `<div style="overflow-x:auto"><table class="tbl">
+        <thead><tr><th style="width:44px"></th><th>${esc(t('colName'))}</th><th>${esc(t('colSize'))}</th><th>${esc(t('colShareCount'))}</th><th>${esc(t('colDownloads'))}</th><th>${esc(t('colUploaded'))}</th><th style="width:240px">${esc(t('colActions'))}</th></tr></thead>
+        <tbody>${renderTreeRows(_lastFiles)}</tbody>
       </table></div>` : `<div class="empty"><div class="icon">📭</div>${esc(t('noFiles'))}</div>`}`;
+  bindFileTableEvents();
+}
 
+/** 把扁平的文件列表（name 含相对路径）还原成目录树 */
+function buildFileTree(files){
+  const root = { dirs: new Map(), files: [] };
+  for(const f of files){
+    const parts = String(f.name || '').split('/').filter(Boolean);
+    const base = parts.pop() || f.name;
+    let node = root, path = '';
+    for(const seg of parts){
+      path = path ? path + '/' + seg : seg;
+      let child = node.dirs.get(seg);
+      if(!child){ child = { name: seg, path, dirs: new Map(), files: [] }; node.dirs.set(seg, child); }
+      node = child;
+    }
+    node.files.push({ ...f, base });
+  }
+  return root;
+}
+
+/** 递归统计目录：文件数 / 总大小 / 分享数 / 下载量 */
+function dirStat(node){
+  let count = node.files.length, size = 0, shares = 0, downloads = 0;
+  for(const f of node.files){
+    size += f.size || 0; shares += f.share_count || 0; downloads += f.download_count || 0;
+  }
+  for(const c of node.dirs.values()){
+    const s = dirStat(c);
+    count += s.count; size += s.size; shares += s.shares; downloads += s.downloads;
+  }
+  return { count, size, shares, downloads };
+}
+
+/** 渲染目录树行：文件夹一行、可展开，文件缩进排在所属目录下 */
+function renderTreeRows(files){
+  const root = buildFileTree(files);
+  const rows = [];
+  const indent = depth => `<span style="display:inline-block;width:${depth * 18}px"></span>`;
+
+  const walk = (node, depth) => {
+    const dirs = [...node.dirs.values()].sort((a, b) => a.name.localeCompare(b.name));
+    for(const d of dirs){
+      const st = dirStat(d);
+      const open = _openFolders.has(d.path);
+      rows.push(`
+        <tr>
+          <td>📁</td>
+          <td class="name-cell" title="${esc(d.path)}">
+            ${indent(depth)}<button class="btn-tiny" data-toggle="${esc(d.path)}" aria-label="toggle">${open ? '▾' : '▸'}</button>
+            <b>${esc(d.name)}/</b>
+            <span class="dim-note">${st.count} ${esc(t('filesUnit'))}</span>
+          </td>
+          <td class="num">${fmtSize(st.size)}</td>
+          <td class="num">${st.shares}</td>
+          <td class="num">${st.downloads}</td>
+          <td class="num">—</td>
+          <td><div class="actions-cell">
+            <button class="btn sm primary" data-fshare="${esc(d.path)}">${esc(t('createShare'))}</button>
+            <button class="btn sm" data-fzip="${esc(d.path)}" style="background:rgba(52,211,153,0.15);border-color:rgba(52,211,153,0.35);color:#6ee7b7">⬇ ${esc(t('downloadZip'))}</button>
+            <button class="btn sm danger" data-fdel="${esc(d.path)}" data-n="${st.count}">${esc(t('del'))}</button>
+          </div></td>
+        </tr>`);
+      if(open) walk(d, depth + 1);
+    }
+    for(const f of node.files.slice().sort((a, b) => a.base.localeCompare(b.base))){
+      rows.push(`
+        <tr>
+          <td>${ficon(f.base)}</td>
+          <td class="name-cell" title="${esc(f.name)}">${indent(depth)}${esc(f.base)}</td>
+          <td class="num">${fmtSize(f.size)}</td>
+          <td class="num">${f.share_count}</td>
+          <td class="num">${f.download_count}</td>
+          <td class="num">${fmtTime(f.uploaded_at)}</td>
+          <td><div class="actions-cell">
+            <button class="btn sm primary" data-share="${f.id}">${esc(t('createShare'))}</button>
+            <button class="btn sm" data-direct="${f.id}" style="background:rgba(250,204,21,0.15);border-color:rgba(250,204,21,0.35);color:#fde68a">${esc(t('createDirect'))}</button>
+            <button class="btn sm danger" data-del="${f.id}" data-name="${esc(f.name)}">${esc(t('del'))}</button>
+          </div></td>
+        </tr>`);
+    }
+  };
+
+  walk(root, 0);
+  return rows.join('');
+}
+
+function redrawFilesTbody(){
+  const tbody = $('#files-table tbody');
+  if(!tbody) return;
+  tbody.innerHTML = renderTreeRows(_lastFiles);
+  bindFileTableEvents();
+}
+
+function bindFileTableEvents(){
+  $$('[data-toggle]').forEach(b => b.onclick = () => {
+    const p = b.dataset.toggle;
+    if(_openFolders.has(p)) _openFolders.delete(p); else _openFolders.add(p);
+    redrawFilesTbody();
+  });
+  $$('[data-fshare]').forEach(b => b.onclick = () => openShareModal(null, b.dataset.fshare));
+  $$('[data-fzip]').forEach(b => b.onclick = () => {
+    window.location.href = '/api/admin/folder/zip?path=' + encodeURIComponent(b.dataset.fzip);
+  });
+  $$('[data-fdel]').forEach(b => b.onclick = async () => {
+    const p = b.dataset.fdel, n = Number(b.dataset.n) || 0;
+    if(!(await confirmDialog(t('deleteFolderT'), t('deleteFolderD', { name: p, n })))) return;
+    await api('/api/admin/folder/delete', { method:'POST', body: JSON.stringify({ path: p }) });
+    toast(t('folderDeleted'));
+    _openFolders.delete(p);
+    refreshFilesTable();
+  });
   $$('[data-share]').forEach(b => b.onclick = () => openShareModal(b.dataset.share));
   $$('[data-direct]').forEach(b => b.onclick = () => openDirectModal(b.dataset.direct));
   $$('[data-del]').forEach(b => b.onclick = async () => {
@@ -2649,7 +2765,27 @@ function bindDropzone(){
   const dz = $('#dropzone'), fi = $('#file-input'), fdi = $('#folder-input');
   if(!dz) return;
   $('#pick-files').onclick = e => { e.stopPropagation(); fi.click(); };
-  $('#pick-folder').onclick = e => { e.stopPropagation(); fdi.click(); };
+  $('#pick-folder').onclick = async e => {
+    e.stopPropagation();
+    // 优先用 File System Access API 的目录选择器：选出来的必然是目录，不会出现
+    // macOS 原生面板把文件也列出来、点到文件就返回空目录的情况
+    if(typeof window.showDirectoryPicker === 'function'){
+      let dir = null;
+      try{
+        dir = await window.showDirectoryPicker({ id: 'r2pan-folder', mode: 'read' });
+      }catch(err){
+        if(err && (err.name === 'AbortError' || err.name === 'NotAllowedError')) return;  // 用户取消
+        dir = null;   // 其他异常 → 回退老 input
+      }
+      if(dir){
+        const list = [];
+        await walkDirHandle(dir, dir.name, list);
+        uploadEntries(list);
+        return;
+      }
+    }
+    fdi.click();
+  };
   dz.onclick = () => fi.click();
   dz.ondragover = e => { e.preventDefault(); dz.classList.add('over'); };
   dz.ondragleave = () => dz.classList.remove('over');
@@ -2663,6 +2799,21 @@ function bindDropzone(){
     const list = [...fdi.files].map(file => ({ file, path: file.webkitRelativePath || '' }));
     fdi.value = ''; uploadEntries(list);
   };
+}
+
+/* ── File System Access API：递归读取目录句柄 ── */
+async function walkDirHandle(dirHandle, prefix, out){
+  for await (const [name, handle] of dirHandle.entries()){
+    const path = prefix ? prefix + '/' + name : name;
+    if(handle.kind === 'file'){
+      try{
+        const file = await handle.getFile();
+        out.push({ file, path });
+      }catch(_){ /* 单个文件读取失败（被占用/无权限）跳过 */ }
+    } else if(handle.kind === 'directory'){
+      await walkDirHandle(handle, path, out);
+    }
+  }
 }
 
 /* ── 拖入文件夹：递归遍历目录（webkitGetAsEntry 只在事件回调同步阶段可取） ── */
@@ -2803,6 +2954,9 @@ function uploadEntries(entries){
       ? (clean ? t('uploadDone') : t('uploadFailShort'))
       : (clean ? t('folderDone', { n: ok }) : t('folderFail', { n: bad + skip }));
     if(!single) toast(clean ? t('folderDone', { n: ok }) : t('folderPartial', { ok, bad, skip }), clean ? undefined : 'err');
+    // 文件夹上传完自动展开该目录，省得用户以为文件没传上去
+    const root = commonRootPath(entries);
+    if(root) _openFolders.add(root);
     await refreshFilesTable();
   });
 }
@@ -2909,10 +3063,11 @@ async function uploadChunked(file, name, onProgress, registerCancel){
 }
 
 /* ═══════════ 创建分享弹窗 ═══════════ */
-function openShareModal(fileId){
+function openShareModal(fileId, folderPath){
+  const isFolder = !!folderPath;
   openModal(`
-    <h3>${esc(t('shareModalTitle'))}</h3>
-    <div class="sub">${esc(t('shareModalSub'))}</div>
+    <h3>${esc(isFolder ? t('shareFolderTitle') : t('shareModalTitle'))}</h3>
+    <div class="sub">${esc(isFolder ? t('shareFolderSub', { name: folderPath }) : t('shareModalSub'))}</div>
     <div class="field">
       <label>${esc(t('validity'))}</label>
       <select id="sh-exp" style="width:100%;padding:12px 14px;border-radius:14px;font-size:15px;font-family:inherit;color:var(--text);background:var(--sf-input);border:1px solid var(--stroke-strong);outline:none">
@@ -2949,7 +3104,11 @@ function openShareModal(fileId){
     const password = $('#sh-pwd').value.trim() || null;
     const download_name = $('#sh-dlname').value.trim() || null;
     try{
-      const r = await api('/api/admin/shares', { method:'POST', body: JSON.stringify({ file_id: fileId, expires_hours: exp, max_downloads: max, password, download_name }) });
+      const r = await api('/api/admin/shares', { method:'POST', body: JSON.stringify(
+        isFolder
+          ? { folder_path: folderPath, expires_hours: exp, max_downloads: max, password, download_name }
+          : { file_id: fileId, expires_hours: exp, max_downloads: max, password, download_name }
+      ) });
       const url = location.origin + r.url;
       openModal(`
         <h3>${esc(t('shareCreated'))}</h3>

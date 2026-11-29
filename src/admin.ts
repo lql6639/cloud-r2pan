@@ -5,6 +5,8 @@ import { getSettings, updateSettings, parseAdminOauth, serializeAdminOauth, ADMI
 import { verifyAdminPassword, passwordFingerprint, createSession, verifySession, clientIp, rateLimitLogin, requireAdminIp } from "./auth";
 import { pickLang } from "./i18n";
 import { hashPassword } from "./public";
+import { listFolderFiles } from "./folders";
+import { createZipStream, ZIP_MAX_BYTES } from "./zip";
 import { parseUA } from "./ua";
 import { encryptSecret, decryptSecret, totpGenerateSecret, totpVerify, totpUri, totpGenerateRecoveryCodes, sha256Hex, safeEqual, pbkdf2Hash } from "./crypto";
 import { createStorageProvider, type StorageProvider } from "./storage";
@@ -895,6 +897,58 @@ export async function handleAdminApi(
     return json({ ok: true });
   }
 
+  // ── 文件夹整包下载（流式 ZIP，不压缩） ────────────
+  if (path === "/api/admin/folder/zip" && method === "GET") {
+    const folderPath = (new URL(req.url).searchParams.get("path") ?? "").replace(/^\/+|\/+$/g, "");
+    if (!folderPath) return json({ error: msg(req, "缺少 path 参数", "Missing path") }, 400);
+    const files = await listFolderFiles(env, folderPath);
+    if (!files.length) return json({ error: msg(req, "文件夹为空", "Folder is empty") }, 404);
+    const total = files.reduce((s, f) => s + f.size, 0);
+    if (total > ZIP_MAX_BYTES)
+      return json({ error: msg(req, "文件夹超过 4 GB，暂不支持打包下载", "Folder exceeds the 4 GB zip limit") }, 413);
+    const prefix = folderPath + "/";
+    const st = await storage(env);
+    const stream = createZipStream(
+      files.map((f) => ({ key: f.key, name: f.name.slice(prefix.length), size: f.size })),
+      async (key) => {
+        const obj = await st.get(key);
+        return obj ? (obj.body as ReadableStream<Uint8Array>) : null;
+      }
+    );
+    const zipName = `${folderPath.split("/").pop() || "folder"}.zip`;
+    const headers = new Headers();
+    headers.set("content-type", "application/zip");
+    headers.set("cache-control", "no-store");
+    headers.set("content-disposition", `attachment; filename*=UTF-8''${encodeURIComponent(zipName)}`);
+    return new Response(stream, { status: 200, headers });
+  }
+
+  // ── 删除整个文件夹（文件记录 + 存储对象 + 分享 + 日志） ──
+  if (path === "/api/admin/folder/delete" && method === "POST") {
+    const body = await readJson<{ path?: string }>(req);
+    const folderPath = String(body.path ?? "").trim().replace(/^\/+|\/+$/g, "");
+    if (!folderPath) return json({ error: msg(req, "缺少 path", "Missing path") }, 400);
+    const files = await listFolderFiles(env, folderPath);
+    if (!files.length) return json({ ok: true, deleted: 0 });
+    // D1 batch 单次语句数有限，按 30 个文件一批删（每批 90 条语句）
+    for (let i = 0; i < files.length; i += 30) {
+      const chunk = files.slice(i, i + 30);
+      await env.db.batch([
+        ...chunk.map((f) => env.db.prepare("DELETE FROM shares WHERE file_id = ?1").bind(f.id)),
+        ...chunk.map((f) => env.db.prepare("DELETE FROM download_logs WHERE file_id = ?1").bind(f.id)),
+        ...chunk.map((f) => env.db.prepare("DELETE FROM files WHERE id = ?1").bind(f.id)),
+      ]);
+    }
+    // 指向该目录（含子目录）的文件夹分享一并作废
+    await env.db
+      .prepare("DELETE FROM shares WHERE folder_path = ?1 OR substr(folder_path, 1, ?2) = ?3")
+      .bind(folderPath, folderPath.length + 1, folderPath + "/")
+      .run();
+    const st = await storage(env);
+    ctx.waitUntil(Promise.all(files.map((f) => st.delete(f.key).catch(() => {}))).then(() => {}));
+    return json({ ok: true, deleted: files.length });
+  }
+
   // ── 存储浏览（S3 / R2 bucket 内对象列表） ─────────
   if (path === "/api/admin/storage/objects" && method === "GET") {
     const prefix = new URL(req.url).searchParams.get("prefix") ?? "";
@@ -931,6 +985,7 @@ export async function handleAdminApi(
   if (path === "/api/admin/shares" && method === "POST") {
     const body = await readJson<{
       file_id: string;
+      folder_path?: string | null;
       expires_hours: number | null;
       max_downloads: number | null;
       password: string | null;
@@ -939,9 +994,19 @@ export async function handleAdminApi(
       market_title?: string | null;
       market_desc?: string | null;
     }>(req);
-    if (!body.file_id) return json({ error: msg(req, "缺少 file_id", "Missing file_id") }, 400);
-    const file = await env.db.prepare("SELECT id FROM files WHERE id = ?1").bind(body.file_id).first();
-    if (!file) return json({ error: msg(req, "文件不存在", "File not found") }, 404);
+    // 文件夹分享：folder_path 优先，file_id 留空；目录为空则拒绝
+    const folderPath = String(body.folder_path ?? "").trim().replace(/^\/+|\/+$/g, "");
+    let fileId = body.file_id ?? "";
+    if (folderPath) {
+      const folderFiles = await listFolderFiles(env, folderPath);
+      if (!folderFiles.length)
+        return json({ error: msg(req, "文件夹为空或不存在", "Folder is empty or missing") }, 404);
+      fileId = "";
+    } else {
+      if (!body.file_id) return json({ error: msg(req, "缺少 file_id", "Missing file_id") }, 400);
+      const file = await env.db.prepare("SELECT id FROM files WHERE id = ?1").bind(body.file_id).first();
+      if (!file) return json({ error: msg(req, "文件不存在", "File not found") }, 404);
+    }
     const expiresAt =
       body.expires_hours && body.expires_hours > 0 ? Date.now() + body.expires_hours * 3600_000 : null;
     const maxDownloads =
@@ -953,17 +1018,17 @@ export async function handleAdminApi(
     const passwordCipher = password ? await encryptSecret(password, env.admin) : null;
     const downloadName =
       typeof body.download_name === "string" && body.download_name.trim() ? body.download_name.trim() : null;
-    const isMarket = body.is_market ? 1 : 0;
+    const isMarket = !folderPath && body.is_market ? 1 : 0;   // 文件夹分享暂不进市场
     const marketTitle =
       typeof body.market_title === "string" && body.market_title.trim() ? body.market_title.trim() : null;
     const marketDesc =
       typeof body.market_desc === "string" && body.market_desc.trim() ? body.market_desc.trim() : null;
     const id = randomId(10);
     await env.db.prepare(
-      `INSERT INTO shares(id, file_id, created_at, expires_at, max_downloads, password_hash, password_cipher, download_name, is_market, market_title, market_desc)
-       VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)`
+      `INSERT INTO shares(id, file_id, created_at, expires_at, max_downloads, password_hash, password_cipher, download_name, is_market, market_title, market_desc, folder_path)
+       VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)`
     )
-      .bind(id, body.file_id, Date.now(), expiresAt, maxDownloads, passwordHash, passwordCipher, downloadName, isMarket, marketTitle, marketDesc)
+      .bind(id, fileId, Date.now(), expiresAt, maxDownloads, passwordHash, passwordCipher, downloadName, isMarket, marketTitle, marketDesc, folderPath || null)
       .run();
     return json({ ok: true, id, url: `/s/${id}` }, 201);
   }
@@ -971,12 +1036,18 @@ export async function handleAdminApi(
   // ── 分享列表 ──────────────────────────────────────
   if (path === "/api/admin/shares" && method === "GET") {
     const { results } = await env.db.prepare(
-      `SELECT s.id, s.file_id, s.created_at, s.expires_at, s.max_downloads, s.download_count,
+      `SELECT s.id, s.file_id, s.folder_path, s.created_at, s.expires_at, s.max_downloads, s.download_count,
               s.max_previews, s.preview_count, s.revoked,
               s.password_hash, s.password_cipher, s.download_name,
               s.is_market, s.market_views, s.market_title, s.market_desc,
-              f.name AS file_name, f.size AS file_size, f.mime AS file_mime
-       FROM shares s JOIN files f ON f.id = s.file_id
+              f.name AS file_name, f.size AS file_size, f.mime AS file_mime,
+              (SELECT COUNT(*) FROM files ff
+                WHERE s.folder_path IS NOT NULL
+                  AND substr(ff.name, 1, length(s.folder_path) + 1) = s.folder_path || '/') AS folder_count,
+              (SELECT COALESCE(SUM(ff.size), 0) FROM files ff
+                WHERE s.folder_path IS NOT NULL
+                  AND substr(ff.name, 1, length(s.folder_path) + 1) = s.folder_path || '/') AS folder_size
+       FROM shares s LEFT JOIN files f ON f.id = s.file_id
        ORDER BY s.created_at DESC`
     ).all();
     const now = Date.now();
@@ -984,6 +1055,11 @@ export async function handleAdminApi(
     const shares = await Promise.all(
       (results ?? []).map(async (s: any) => ({
         ...s,
+        // 文件夹分享：用目录名/聚合大小冒充文件字段，前端表格无需特判
+        file_name: s.folder_path ? s.folder_path + "/" : s.file_name,
+        file_size: s.folder_path ? (s.folder_size ?? 0) : s.file_size,
+        file_mime: s.folder_path ? "application/x-directory" : s.file_mime,
+        is_folder: !!s.folder_path,
         has_password: !!s.password_hash,
         password_plain: s.password_cipher ? await decryptSecret(s.password_cipher, env.admin) : null,
         password_hash: undefined,
@@ -1011,11 +1087,19 @@ export async function handleAdminApi(
       .bind(now)
       .run();
 
-    // 2. 查出孤儿 files：没有任何 share 引用的文件（LEFT JOIN 反查）
+    // 2. 查出孤儿 files：既没有单文件分享引用，也不在任何「文件夹分享」的目录范围内
+    //    （文件夹分享的 file_id 为空，目录内文件本身不会被 shares.file_id 引用，必须单独排除）
+    //    注意：目录内的文件一律不参与孤儿清理 —— 整目录内容由「删除文件夹」显式管理，
+    //    否则上传了一个项目、还没建分享就被清理掉会造成数据丢失。
     const orphans = await env.db.prepare(
       `SELECT f.id, f.key FROM files f
-       LEFT JOIN shares s ON s.file_id = f.id
-       WHERE s.id IS NULL`
+       WHERE instr(f.name, '/') = 0
+         AND NOT EXISTS (SELECT 1 FROM shares s WHERE s.file_id = f.id)
+         AND NOT EXISTS (
+           SELECT 1 FROM shares s2
+            WHERE s2.folder_path IS NOT NULL
+              AND substr(f.name, 1, length(s2.folder_path) + 1) = s2.folder_path || '/')
+      `
     ).all<{ id: string; key: string }>();
 
     const orphanIds = (orphans.results ?? []).map((o) => o.id);

@@ -253,6 +253,8 @@ const MIGRATION_STATEMENTS: string[] = [
   // ═══════════ 在线预览次数限制（独立于下载次数） ═══════════
   "ALTER TABLE shares ADD COLUMN max_previews INTEGER",
   "ALTER TABLE shares ADD COLUMN preview_count INTEGER NOT NULL DEFAULT 0",
+  // ═══════════ 文件夹分享：folder_path 非空表示这条分享指向整个目录 ═══════════
+  "ALTER TABLE shares ADD COLUMN folder_path TEXT",
 ];
 
 /**

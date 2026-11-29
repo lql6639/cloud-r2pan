@@ -51,6 +51,11 @@ export interface ShareRow {
   market_title?: string | null;
   /** 市场描述 */
   market_desc?: string | null;
+  /**
+   * 文件夹分享：非空表示这条分享指向整个目录（值为目录相对路径，如 home-image）。
+   * 此时 file_id 为空串，f.* 字段由目录内文件聚合而来。
+   */
+  folder_path?: string | null;
 }
 
 /**
