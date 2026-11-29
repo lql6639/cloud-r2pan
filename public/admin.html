@@ -735,6 +735,8 @@ const I18N = {
     showQr: '二维码', qrTitle: '扫码打开', qrHint: '用手机相机扫描二维码即可打开此链接', qrLoading: '生成中…', qrFail: '二维码生成失败',
     generate: '生成链接', shareCreated: '分享链接已创建 ✨', shareCreatedSub: '复制下面的链接发给需要的人',
     sharePageLink: '分享页（访客先看到密码/验证页）',
+    directFolderTitle: '创建文件夹直链',
+    directFolderSub: '生成「{name}.zip」的直链，访问即整包下载（目录内文件按原结构打包）',
     directModalTitle: '创建直链', directModalSub: '生成一个拿了就能下的直链，无密码无界面',
     preview: '预览分享页',
     // 分享列表
@@ -1208,6 +1210,8 @@ const I18N = {
     showQr: 'QR Code', qrTitle: 'Scan to open', qrHint: 'Scan the QR code with your phone camera to open this link', qrLoading: 'Generating…', qrFail: 'Failed to generate QR code',
     generate: 'Generate Link', shareCreated: 'Share link created ✨', shareCreatedSub: 'Copy the link below and share it',
     sharePageLink: 'Share page (visitors see password/verification first)',
+    directFolderTitle: 'Create folder link',
+    directFolderSub: 'Creates a direct link that downloads "{name}.zip" (files packed with their original structure)',
     directModalTitle: 'Create Direct Link', directModalSub: 'Generate a bare link — no page, no password, just download',
     preview: 'Preview',
     // 分享列表
@@ -2717,7 +2721,7 @@ function renderTreeRows(files){
           <td class="num">${st.updated ? fmtTime(st.updated) : '—'}</td>
           <td><div class="actions-cell">
             <button class="btn sm primary" data-fshare="${esc(d.path)}">${esc(t('createShare'))}</button>
-            <button class="btn sm amber" data-fzip="${esc(d.path)}">${esc(t('downloadZip'))}</button>
+            <button class="btn sm amber" data-fdirect="${esc(d.path)}">${esc(t('createDirect'))}</button>
             <button class="btn sm danger" data-fdel="${esc(d.path)}" data-n="${st.count}">${esc(t('del'))}</button>
           </div></td>
         </tr>`);
@@ -2759,9 +2763,7 @@ function bindFileTableEvents(){
     redrawFilesTbody();
   });
   $$('[data-fshare]').forEach(b => b.onclick = () => openShareModal(null, b.dataset.fshare));
-  $$('[data-fzip]').forEach(b => b.onclick = () => {
-    window.location.href = '/api/admin/folder/zip?path=' + encodeURIComponent(b.dataset.fzip);
-  });
+  $$('[data-fdirect]').forEach(b => b.onclick = () => openDirectModal(null, b.dataset.fdirect));
   $$('[data-fdel]').forEach(b => b.onclick = async () => {
     const p = b.dataset.fdel, n = Number(b.dataset.n) || 0;
     if(!(await confirmDialog(t('deleteFolderT'), t('deleteFolderD', { name: p, n })))) return;
@@ -3183,10 +3185,11 @@ function openShareModal(fileId, folderPath){
 
 
 /* ═══════════ 创建直链弹窗 ═══════════ */
-function openDirectModal(fileId){
+function openDirectModal(fileId, folderPath){
+  const isFolder = !!folderPath;
   openModal(`
-    <h3>${esc(t('directModalTitle'))}</h3>
-    <div class="sub">${esc(t('directModalSub'))}</div>
+    <h3>${esc(isFolder ? t('directFolderTitle') : t('directModalTitle'))}</h3>
+    <div class="sub">${esc(isFolder ? t('directFolderSub', { name: folderPath }) : t('directModalSub'))}</div>
     <div class="field">
       <label>${esc(t('validity'))}</label>
       <select id="dl-exp" style="width:100%;padding:12px 14px;border-radius:14px;font-size:15px;font-family:inherit;color:var(--text);background:var(--sf-input);border:1px solid var(--stroke-strong);outline:none">
@@ -3222,7 +3225,11 @@ function openDirectModal(fileId){
     const download_name = $('#dl-dlname').value.trim() || null;
     const notes = $('#dl-notes').value.trim() || null;
     try{
-      const r = await api('/api/admin/direct-links', { method:'POST', body: JSON.stringify({ file_id: fileId, expires_hours: exp, max_downloads: max, download_name, notes }) });
+      const r = await api('/api/admin/direct-links', { method:'POST', body: JSON.stringify(
+        isFolder
+          ? { folder_path: folderPath, expires_hours: exp, max_downloads: max, download_name, notes }
+          : { file_id: fileId, expires_hours: exp, max_downloads: max, download_name, notes }
+      ) });
       const url = location.origin + r.url;
       openModal(`
         <h3>${esc(t('directCreated'))}</h3>
@@ -3632,7 +3639,7 @@ async function loadDirectLinks(){
         </tr></thead>
         <tbody>${direct_links.map(d => `
           <tr>
-            <td class="name-cell">${ficon(d.file_name)} ${esc(d.file_name)}${d.download_name && d.download_name !== d.file_name ? `<div style="font-size:11px;color:#6ee7b7;margin-top:2px">↳ ${esc(d.download_name)}</div>` : ''}</td>
+            <td class="name-cell">${d.is_folder ? '<span class="ficon" style="color:#f5b942;font-size:19px">&#128193;</span>' : ficon(d.file_name)} ${esc(d.file_name)}${d.download_name && d.download_name !== d.file_name ? `<div style="font-size:11px;color:#6ee7b7;margin-top:2px">↳ ${esc(d.download_name)}</div>` : ''}</td>
             <td class="mono"><a href="/d/${d.id}" target="_blank" style="color:#fde68a;text-decoration:none">/d/${d.id}</a>
               <button class="btn sm" data-cdl="${location.origin}/d/${d.id}" style="padding:1px 6px;font-size:10px;margin-left:4px">📋</button></td>
             <td>${d.notes ? esc(d.notes) : '<span style="color:var(--text-3)">—</span>'}</td>

@@ -255,6 +255,7 @@ const MIGRATION_STATEMENTS: string[] = [
   "ALTER TABLE shares ADD COLUMN preview_count INTEGER NOT NULL DEFAULT 0",
   // ═══════════ 文件夹分享：folder_path 非空表示这条分享指向整个目录 ═══════════
   "ALTER TABLE shares ADD COLUMN folder_path TEXT",
+  "ALTER TABLE direct_links ADD COLUMN folder_path TEXT",
 ];
 
 /**

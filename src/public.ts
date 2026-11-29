@@ -349,14 +349,28 @@ async function getShare(env: Env, token: string): Promise<ShareWithFile | null> 
 
 /** 从 direct_links 表查直链记录（独立表、独立 token） */
 async function getDirectLink(env: Env, token: string): Promise<DirectLinkWithFile | null> {
-  return await env.db.prepare(
-    `SELECT dl.id, dl.file_id, dl.created_at, dl.expires_at, dl.max_downloads, dl.download_count, dl.revoked,
+  const row = await env.db.prepare(
+    `SELECT dl.id, dl.file_id, dl.folder_path, dl.created_at, dl.expires_at, dl.max_downloads, dl.download_count, dl.revoked,
             dl.download_name, f.key, f.name, f.size, f.mime
-     FROM direct_links dl JOIN files f ON f.id = dl.file_id
+     FROM direct_links dl LEFT JOIN files f ON f.id = dl.file_id
      WHERE dl.id = ?1`
   )
     .bind(token)
     .first<DirectLinkWithFile>();
+  if (!row) return null;
+  // 文件夹直链：与分享一致，name/size/mime 由目录聚合而来
+  if (row.folder_path) {
+    const prefix = folderPrefix(row.folder_path);
+    const agg = await env.db
+      .prepare("SELECT COUNT(*) AS n, COALESCE(SUM(size), 0) AS total FROM files WHERE substr(name, 1, ?1) = ?2")
+      .bind(prefix.length, prefix)
+      .first<{ n: number; total: number }>();
+    row.name = row.folder_path;
+    row.size = agg?.total ?? 0;
+    row.mime = FOLDER_MIME;
+    row.key = "";
+  }
+  return row;
 }
 
 /** POST /s/:token/verify —— 校验分享密码 + 可选 Turnstile，成功后颁发下载令牌 */
@@ -638,6 +652,25 @@ export async function handleDirectDownload(
     }
   }
 
+  // 文件夹直链：整包 zip，或 ?f=<fileId> 取目录内单个文件
+  if (row.folder_path) {
+    const wantFile = new URL(req.url).searchParams.get("f");
+    if (wantFile) {
+      const prefix = folderPrefix(row.folder_path);
+      const file = await env.db
+        .prepare("SELECT id, key, name, size, mime FROM files WHERE id = ?1 AND substr(name, 1, ?2) = ?3")
+        .bind(wantFile, prefix.length, prefix)
+        .first<{ id: string; key: string; name: string; size: number; mime: string }>();
+      if (!file)
+        return errorPage(req, 404, { zh: "文件不存在", en: "File Not Found" },
+          { zh: "该文件可能已被删除。", en: "This file may have been removed." });
+      return streamFile(req, env, ctx,
+        { file_id: file.id, key: file.key, name: file.name, size: file.size, mime: file.mime, download_name: row.download_name },
+        token, "direct");
+    }
+    return streamFolderZip(req, env, ctx, row, token);
+  }
+
   return streamFile(req, env, ctx, row, token, "direct");
 }
 
@@ -754,7 +787,7 @@ async function streamFolderZip(
   req: Request,
   env: Env,
   ctx: ExecutionContext,
-  row: ShareWithFile,
+  row: { folder_path?: string | null; download_name?: string | null },
   token: string
 ): Promise<Response> {
   const folderPath = row.folder_path ?? "";

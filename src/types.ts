@@ -76,6 +76,11 @@ export interface DirectLinkRow {
   download_name: string | null;
   /** 管理员备注 */
   notes: string | null;
+  /**
+   * 文件夹直链：非空表示这条直链指向整个目录（值为目录相对路径）。
+   * 此时 file_id 为空串，下载时流式打包成 zip。
+   */
+  folder_path?: string | null;
 }
 
 export interface DirectLinkWithFile extends DirectLinkRow {

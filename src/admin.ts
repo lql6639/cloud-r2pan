@@ -1095,6 +1095,7 @@ export async function handleAdminApi(
       `SELECT f.id, f.key FROM files f
        WHERE instr(f.name, '/') = 0
          AND NOT EXISTS (SELECT 1 FROM shares s WHERE s.file_id = f.id)
+         AND NOT EXISTS (SELECT 1 FROM direct_links dl WHERE dl.file_id = f.id)
          AND NOT EXISTS (
            SELECT 1 FROM shares s2
             WHERE s2.folder_path IS NOT NULL
@@ -1498,15 +1499,28 @@ export async function handleAdminApi(
   // ── 创建直链 ──
   if (path === "/api/admin/direct-links" && method === "POST") {
     const body = await readJson<{
-      file_id: string;
+      file_id?: string;
+      folder_path?: string | null;
       expires_hours: number | null;
       max_downloads: number | null;
       download_name?: string | null;
       notes?: string | null;
     }>(req);
-    if (!body.file_id) return json({ error: msg(req, "缺少 file_id", "Missing file_id") }, 400);
-    const file = await env.db.prepare("SELECT id, name FROM files WHERE id = ?1").bind(body.file_id).first<{ id: string; name: string }>();
-    if (!file) return json({ error: msg(req, "文件不存在", "File not found") }, 404);
+    // 文件夹直链：folder_path 优先，file_id 留空；目录为空则拒绝
+    const folderPath = String(body.folder_path ?? "").trim().replace(/^\/+|\/+$/g, "");
+    let fileId = body.file_id ?? "";
+    let linkName = folderPath;
+    if (folderPath) {
+      const folderFiles = await listFolderFiles(env, folderPath);
+      if (!folderFiles.length)
+        return json({ error: msg(req, "文件夹为空或不存在", "Folder is empty or missing") }, 404);
+      fileId = "";
+    } else {
+      if (!body.file_id) return json({ error: msg(req, "缺少 file_id", "Missing file_id") }, 400);
+      const file = await env.db.prepare("SELECT id, name FROM files WHERE id = ?1").bind(body.file_id).first<{ id: string; name: string }>();
+      if (!file) return json({ error: msg(req, "文件不存在", "File not found") }, 404);
+      linkName = file.name;
+    }
     const expiresAt =
       body.expires_hours && body.expires_hours > 0 ? Date.now() + body.expires_hours * 3600_000 : null;
     const maxDownloads =
@@ -1517,12 +1531,12 @@ export async function handleAdminApi(
       typeof body.notes === "string" && body.notes.trim() ? body.notes.trim().slice(0, 200) : null;
     const id = randomId(12);
     await env.db.prepare(
-      `INSERT INTO direct_links(id, file_id, created_at, expires_at, max_downloads, download_name, notes)
-       VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7)`
+      `INSERT INTO direct_links(id, file_id, created_at, expires_at, max_downloads, download_name, notes, folder_path)
+       VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)`
     )
-      .bind(id, body.file_id, Date.now(), expiresAt, maxDownloads, downloadName, notes)
+      .bind(id, fileId, Date.now(), expiresAt, maxDownloads, downloadName, notes, folderPath || null)
       .run();
-    return json({ ok: true, id, url: buildDirectUrl(id, file.name, downloadName) }, 201);
+    return json({ ok: true, id, url: buildDirectUrl(id, folderPath ? folderPath + ".zip" : linkName, downloadName) }, 201);
   }
 
   // ── 直链列表 ──
@@ -1534,10 +1548,16 @@ export async function handleAdminApi(
     const bindVals = q ? [`%${q}%`] : [];
     const { results } = await env.db
       .prepare(
-        `SELECT dl.id, dl.file_id, dl.created_at, dl.expires_at, dl.max_downloads, dl.download_count, dl.revoked,
+        `SELECT dl.id, dl.file_id, dl.folder_path, dl.created_at, dl.expires_at, dl.max_downloads, dl.download_count, dl.revoked,
                 dl.download_name, dl.notes,
-                f.name AS file_name, f.size AS file_size, f.mime AS file_mime
-         FROM direct_links dl JOIN files f ON f.id = dl.file_id
+                f.name AS file_name, f.size AS file_size, f.mime AS file_mime,
+                (SELECT COUNT(*) FROM files ff
+                  WHERE dl.folder_path IS NOT NULL
+                    AND substr(ff.name, 1, length(dl.folder_path) + 1) = dl.folder_path || '/') AS folder_count,
+                (SELECT COALESCE(SUM(ff.size), 0) FROM files ff
+                  WHERE dl.folder_path IS NOT NULL
+                    AND substr(ff.name, 1, length(dl.folder_path) + 1) = dl.folder_path || '/') AS folder_size
+         FROM direct_links dl LEFT JOIN files f ON f.id = dl.file_id
          WHERE 1=1 ${where}
          ORDER BY dl.created_at DESC`
       )
@@ -1545,7 +1565,12 @@ export async function handleAdminApi(
     const now = Date.now();
     const list = (results ?? []).map((dl: any) => ({
       ...dl,
-      url: buildDirectUrl(dl.id, dl.file_name, dl.download_name),
+      // 文件夹直链：用目录名/聚合大小冒充文件字段，前端表格无需特判
+      file_name: dl.folder_path ? dl.folder_path + "/" : dl.file_name,
+      file_size: dl.folder_path ? (dl.folder_size ?? 0) : dl.file_size,
+      file_mime: dl.folder_path ? "application/x-directory" : dl.file_mime,
+      is_folder: !!dl.folder_path,
+      url: buildDirectUrl(dl.id, dl.folder_path ? dl.folder_path + ".zip" : dl.file_name, dl.download_name),
       status: dl.revoked
         ? "revoked"
         : dl.expires_at && dl.expires_at < now
@@ -1566,7 +1591,7 @@ export async function handleAdminApi(
       const row = await env.db
         .prepare(
           `SELECT dl.*, f.name AS file_name, f.size AS file_size, f.mime AS file_mime
-           FROM direct_links dl JOIN files f ON f.id = dl.file_id
+           FROM direct_links dl LEFT JOIN files f ON f.id = dl.file_id
            WHERE dl.id = ?1`
         )
         .bind(dlId)
