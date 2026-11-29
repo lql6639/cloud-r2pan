@@ -176,6 +176,8 @@ export async function exchangeCode(
       headers: {
         "content-type": "application/x-www-form-urlencoded",
         accept: "application/json",
+        // GitHub 的 token 端点同样要求 User-Agent
+        "user-agent": "cloud-r2pan",
       },
       body: body.toString(),
     });
@@ -212,6 +214,8 @@ export async function fetchUserInfo(
       headers: {
         authorization: `Bearer ${accessToken}`,
         accept: "application/json",
+        // GitHub API 强制要求 User-Agent，缺失会被 403 拒绝（表现为 oauth_userinfo_failed）
+        "user-agent": "cloud-r2pan",
       },
     });
     if (!resp.ok) return null;
