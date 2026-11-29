@@ -457,6 +457,7 @@ body {
 .dropzone .d { margin-top: 6px; font-size: 12.5px; color: var(--text-3); }
 .dropzone .dz-actions { margin-top: 14px; display: flex; gap: 10px; justify-content: center; flex-wrap: wrap; }
 .dropzone .dz-actions .btn { position: relative; z-index: 1; }
+.dropzone .dz-tip { margin-top: 10px; font-size: 12px; color: var(--text-3); line-height: 1.5; }
 .btn-tiny { border: none; background: transparent; color: var(--text-3); cursor: pointer;
   font-size: 12px; padding: 0 4px; line-height: 1; }
 .btn-tiny:hover { color: var(--text); }
@@ -690,6 +691,8 @@ const I18N = {
     dropDesc: '单文件最大 100 MB（Workers 请求限制）· 支持整目录上传',
     dropDescBig: '≤100 MB 直传 · 更大文件自动分片上传 · 支持整目录上传（可在设置中关闭）',
     pickFiles: '选择文件', pickFolder: '选择文件夹',
+    folderPermTip: '选文件夹时浏览器会询问「允许此网站查看和复制文件」，点「允许」即可（浏览器强制授权，无法跳过）',
+    folderFallbackTip: '若面板里无法选中文件夹，直接把文件夹拖到上面的虚线框即可',
     folderEmpty: '文件夹是空的，没有可上传的文件',
     filesUnit: '个文件', downloadZip: '打包下载',
     deleteFolderT: '删除整个文件夹',
@@ -1158,6 +1161,8 @@ const I18N = {
     dropDesc: 'Max 100 MB per file (Workers limit) · Whole folders supported',
     dropDescBig: '≤100 MB direct upload · Larger files auto-chunked · Whole folders supported (toggle in Settings)',
     pickFiles: 'Choose files', pickFolder: 'Choose folder',
+    folderPermTip: 'Your browser will ask to view and copy files — click Allow (required by the browser, cannot be skipped)',
+    folderFallbackTip: 'If folders cannot be selected in the dialog, just drag the folder into the dashed box above',
     folderEmpty: 'The folder is empty — nothing to upload',
     filesUnit: 'files', downloadZip: 'Download zip',
     deleteFolderT: 'Delete folder',
@@ -2615,6 +2620,7 @@ async function loadFiles(){
         <button type="button" class="btn sm primary" id="pick-files">📄 ${esc(t('pickFiles'))}</button>
         <button type="button" class="btn sm" id="pick-folder">📁 ${esc(t('pickFolder'))}</button>
       </div>
+      <div class="dz-tip">${esc(t('folderPermTip'))}</div>
       <input type="file" id="file-input" multiple hidden>
       <input type="file" id="folder-input" webkitdirectory directory multiple hidden>
     </div>
@@ -2786,6 +2792,8 @@ function bindDropzone(){
         return;
       }
     }
+    // 不支持目录选择器的浏览器：退回 input，并提示可直接拖拽（部分 Chromium 会退化成"选文件"面板，文件夹选不中）
+    toast(t('folderFallbackTip'));
     fdi.click();
   };
   dz.onclick = () => fi.click();
