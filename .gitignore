@@ -8,3 +8,6 @@ dist/
 
 # 环境变量文件
 .env
+
+# WorkBuddy 工作区数据（不参与部署）
+.workbuddy/
