@@ -54,6 +54,11 @@
   //
   // 本地开发：在 .dev.vars 里写 admin=xxx（该文件已入库，不要放真实发信密钥）
 
+  // 每日维护任务（清理过期日志/分片会话）—— UTC 18:30 = 北京时间 02:30
+  "triggers": {
+    "crons": ["30 18 * * *"]
+  },
+
   // 将 public/*.html 作为文本模块导入
   "rules": [
     { "type": "Text", "globs": ["**/*.html"], "fallthrough": true },

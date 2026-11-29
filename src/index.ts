@@ -133,6 +133,66 @@ export default {
       )
     }
   },
+
+  /**
+   * 每日定时维护（wrangler.jsonc 的 triggers.crons 触发）
+   *   - 清理 90 天前的下载明细（保留 traffic_stats 的日聚合，图表不受影响）
+   *   - 清理过期的 Turnstile 访问计数
+   *   - 清理超时未完成的分片上传会话，并 abort 掉对应的存储端 multipart
+   */
+  async scheduled(
+    _event: ScheduledController,
+    env: Env,
+    ctx: ExecutionContext,
+  ): Promise<void> {
+    await ensureSchema(env)
+    ctx.waitUntil(maintenance(env))
+  },
+}
+
+/** 每日维护任务：幂等、失败不抛（下次再跑） */
+async function maintenance(env: Env): Promise<void> {
+  const LOG_RETENTION_DAYS = 90
+  const SESSION_TTL_MS = 24 * 3600_000
+
+  const cutoffLog = Date.now() - LOG_RETENTION_DAYS * 86400_000
+  try {
+    const r = await env.db
+      .prepare('DELETE FROM download_logs WHERE created_at < ?1')
+      .bind(cutoffLog)
+      .run()
+    console.log('[cron] pruned download_logs:', r.meta.changes ?? 0)
+  } catch (e) {
+    console.error('[cron] prune logs failed:', e)
+  }
+
+  try {
+    const day = new Date(Date.now() - 2 * 86400_000).toISOString().slice(0, 10)
+    await env.db.prepare('DELETE FROM turnstile_visits WHERE day < ?1').bind(day).run()
+  } catch (e) {
+    console.error('[cron] prune turnstile_visits failed:', e)
+  }
+
+  // 超时未完成的分片上传：先 abort 存储端会话，再删登记行
+  try {
+    const stale = await env.db
+      .prepare('SELECT key, upload_id FROM upload_sessions WHERE created_at < ?1')
+      .bind(Date.now() - SESSION_TTL_MS)
+      .all<{ key: string; upload_id: string }>()
+    const rows = stale.results ?? []
+    if (rows.length) {
+      const { createStorageProvider } = await import('./storage')
+      const { getSettings } = await import('./settings')
+      const st = await createStorageProvider(env, await getSettings(env))
+      for (const r of rows) {
+        if (st.abortMultipart) await st.abortMultipart(r.key, r.upload_id).catch(() => {})
+        await env.db.prepare('DELETE FROM upload_sessions WHERE key = ?1').bind(r.key).run().catch(() => {})
+      }
+      console.log('[cron] aborted stale upload sessions:', rows.length)
+    }
+  } catch (e) {
+    console.error('[cron] stale upload sessions failed:', e)
+  }
 }
 
 async function route(
@@ -344,7 +404,7 @@ async function route(
       ? q.replace(/\\/g, '\\\\').replace(/%/g, '\\%').replace(/_/g, '\\_')
       : null
     const qFilter = qEsc
-      ? ` AND (f.name LIKE ? ESCAPE '\\' OR COALESCE(s.market_title,'') LIKE ? ESCAPE '\\' OR COALESCE(s.market_desc,'') LIKE ? ESCAPE '\\')`
+      ? ` AND (COALESCE(f.name, s.folder_path) LIKE ? ESCAPE '\\' OR COALESCE(s.market_title,'') LIKE ? ESCAPE '\\' OR COALESCE(s.market_desc,'') LIKE ? ESCAPE '\\')`
       : ''
     // 构建绑定数组：顺序必须严格匹配 SQL 中 ? 出现的顺序
     // activeFilter 贡献 1 个 ?，qFilter 贡献 3 个 ?
@@ -367,16 +427,16 @@ async function route(
     const orderBy = sortMap[sort] || sortMap.hot
     const countRow: any = await env.db
       .prepare(
-        `SELECT COUNT(*) AS c FROM shares s JOIN files f ON f.id = s.file_id WHERE 1=1 ${activeFilter} ${qFilter}`,
+        `SELECT COUNT(*) AS c FROM shares s LEFT JOIN files f ON f.id = s.file_id WHERE 1=1 ${activeFilter} ${qFilter}`,
       )
       .bind(...countBinds)
       .first()
     const total = countRow?.c ?? 0
     const { results }: any = await env.db
       .prepare(
-        `SELECT s.id AS share_id, s.created_at, s.download_count, s.market_views, s.market_title, s.market_desc,
-              f.name AS file_name, f.size AS file_size, f.mime AS file_mime
-       FROM shares s JOIN files f ON f.id = s.file_id
+        `SELECT s.id AS share_id, s.created_at, s.download_count, s.market_views, s.market_title, s.market_desc, s.folder_path,
+              COALESCE(f.name, s.folder_path) AS file_name, f.size AS file_size, f.mime AS file_mime
+       FROM shares s LEFT JOIN files f ON f.id = s.file_id
        WHERE 1=1 ${activeFilter} ${qFilter}
        ORDER BY ${orderBy}
        LIMIT ? OFFSET ?`,
@@ -391,6 +451,9 @@ async function route(
       sort,
       items: (results ?? []).map((r: any) => ({
         ...r,
+        // 文件夹分享：补上目录名与标记，前端按 folder 展示
+        is_folder: !!r.folder_path,
+        file_name: r.folder_path ? r.folder_path + '/' : r.file_name,
         // 前端算热度就够了，这里也给一个数值方便
         heat: (r.market_views || 0) + (r.download_count || 0) * 3,
         url: `/s/${r.share_id}`,

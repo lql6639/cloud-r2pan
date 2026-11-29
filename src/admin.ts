@@ -5,6 +5,7 @@ import { getSettings, updateSettings, parseAdminOauth, serializeAdminOauth, ADMI
 import { verifyAdminPassword, passwordFingerprint, createSession, verifySession, clientIp, rateLimitLogin, requireAdminIp } from "./auth";
 import { pickLang } from "./i18n";
 import { hashPassword } from "./public";
+import { sanitizeName, virtualPathOf } from "./names";
 import { listFolderFiles } from "./folders";
 import { createZipStream, ZIP_MAX_BYTES } from "./zip";
 import { parseUA } from "./ua";
@@ -56,24 +57,56 @@ async function readJson<T>(req: Request): Promise<Partial<T>> {
 }
 
 /**
- * 文件名清洗：保留 / 作为目录分隔符（文件夹上传时存相对路径 a/b/c.txt），
- * 逐段去控制字符、丢弃空段与 . / ..，单段限 120 字符、整体限 512 字符。
+ * 写入文件记录（覆盖语义）
+ *
+ * 同一目录下同名视为同一份文件，后来者覆盖前者：
+ *   a/c.png 与 b/c.png 名字不同 → 互不影响
+ *   a/c.png 再传一次           → 复用原记录（分享/直链继续指向新内容）
+ *
+ * 覆盖时复用原 id，只换 key/size/mime/path/uploaded_at，旧存储对象由调用方异步删除。
+ * 历史遗留的同名重复记录会被一并清掉，让「重传同一目录」收敛成一条。
  */
-function sanitizeName(name: string): string {
-  const segs = String(name ?? "")
-    .replace(/\\/g, "/")
-    .split("/")
-    // eslint-disable-next-line no-control-regex
-    .map((s) => s.replace(/[\u0000-\u001f\u007f]/g, "").trim().slice(0, 120))
-    .filter((s) => s && s !== "." && s !== "..");
-  const out: string[] = [];
-  let total = 0;
-  for (const s of segs) {
-    if (total + s.length + 1 > 512) break;   // 按整段截断，避免切断 UTF-16 代理对
-    out.push(s);
-    total += s.length + 1;
+async function upsertFileRecord(
+  env: Env,
+  st: StorageProvider,
+  rec: { id: string; key: string; name: string; size: number; mime: string }
+): Promise<{ id: string; replaced: boolean; oldKeys: string[] }> {
+  const rows = await env.db
+    .prepare("SELECT id, key FROM files WHERE name = ?1 ORDER BY uploaded_at DESC")
+    .bind(rec.name)
+    .all<{ id: string; key: string }>();
+  const all = rows.results ?? [];
+  const path = virtualPathOf(rec.name);
+  const now = Date.now();
+
+  if (!all.length) {
+    await env.db
+      .prepare("INSERT INTO files(id, key, name, size, mime, path, uploaded_at) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7)")
+      .bind(rec.id, rec.key, rec.name, rec.size, rec.mime, path, now)
+      .run();
+    return { id: rec.id, replaced: false, oldKeys: [] };
   }
-  return out.join("/") || "unnamed";
+
+  const keep = all[0];
+  await env.db
+    .prepare("UPDATE files SET key = ?1, size = ?2, mime = ?3, path = ?4, uploaded_at = ?5 WHERE id = ?6")
+    .bind(rec.key, rec.size, rec.mime, path, now, keep.id)
+    .run();
+
+  // 清理历史重复项（同名的其余记录 + 它们的分享/日志/存储对象）
+  const dupes = all.slice(1);
+  if (dupes.length) {
+    const ids = dupes.map((d) => d.id);
+    const ph = ids.map((_, i) => `?${i + 1}`).join(", ");
+    await env.db.batch([
+      env.db.prepare(`DELETE FROM shares WHERE file_id IN (${ph})`).bind(...ids),
+      env.db.prepare(`DELETE FROM download_logs WHERE file_id IN (${ph})`).bind(...ids),
+      env.db.prepare(`DELETE FROM files WHERE id IN (${ph})`).bind(...ids),
+    ]);
+  }
+
+  const oldKeys = [keep.key, ...dupes.map((d) => d.key)].filter((k) => k && k !== rec.key);
+  return { id: keep.id, replaced: true, oldKeys };
 }
 
 /* ═══════ 大文件分片上传常量（Workers 平台单请求体硬上限 100MB，超过必须分片） ═══════ */
@@ -690,19 +723,17 @@ export async function handleAdminApi(
     } catch (err: any) {
       return json({ error: msg(req, "存储写入失败", "Storage write failed"), detail: String(err?.message || err) }, 500);
     }
-    // ── Bug #4 修复：D1 写入失败时清理已写入的 storage 对象 ──
+    // ── 落库（同目录同名覆盖）；D1 失败时清理已写入的 storage 对象 ──
+    let saved: { id: string; replaced: boolean; oldKeys: string[] };
     try {
-      await env.db.prepare(
-        "INSERT INTO files(id, key, name, size, mime, uploaded_at) VALUES(?1, ?2, ?3, ?4, ?5, ?6)"
-      )
-        .bind(id, key, name, resultSize, mime, Date.now())
-        .run();
+      saved = await upsertFileRecord(env, st, { id, key, name, size: resultSize, mime });
     } catch (dbErr) {
       ctx.waitUntil(st.delete(key).catch(() => {}));
-      console.error("upload: D1 insert failed, cleaned up storage object:", dbErr);
+      console.error("upload: D1 write failed, cleaned up storage object:", dbErr);
       return json({ error: msg(req, "数据库写入失败，请重试", "Database write failed. Please retry.") }, 500);
     }
-    return json({ ok: true, id, name, size: resultSize }, 201);
+    for (const k of saved.oldKeys) ctx.waitUntil(st.delete(k).catch(() => {}));
+    return json({ ok: true, id: saved.id, name, size: resultSize, replaced: saved.replaced }, 201);
   }
 
   /* ═══════ 大文件分片上传（>100MB）═════════
@@ -846,22 +877,20 @@ export async function handleAdminApi(
     }
     // 落库失败时清理已组装的存储对象（与单请求直传的 Bug #4 修复同策略）
     const id = session.key.slice("files/".length);
+    let saved: { id: string; replaced: boolean; oldKeys: string[] };
     try {
-      await env.db.prepare(
-        "INSERT INTO files(id, key, name, size, mime, uploaded_at) VALUES(?1, ?2, ?3, ?4, ?5, ?6)"
-      )
-        .bind(id, session.key, name, resultSize, mime, Date.now())
-        .run();
+      saved = await upsertFileRecord(env, st, { id, key: session.key, name, size: resultSize, mime });
     } catch (dbErr) {
       ctx.waitUntil(st.delete(session.key).catch(() => {}));
-      console.error("chunked upload complete: D1 insert failed, cleaned up storage object:", dbErr);
+      console.error("chunked upload complete: D1 write failed, cleaned up storage object:", dbErr);
       return json({ error: msg(req, "数据库写入失败，请重试", "Database write failed. Please retry.") }, 500);
     }
+    for (const k of saved.oldKeys) ctx.waitUntil(st.delete(k).catch(() => {}));
     // 注销会话登记（非关键路径：失败时清扫会对已完成的会话 abort 失败后自愈删除）
     try {
       await env.db.prepare("DELETE FROM upload_sessions WHERE key = ?1").bind(session.key).run();
     } catch { /* 清扫兜底 */ }
-    return json({ ok: true, id, name, size: resultSize }, 201);
+    return json({ ok: true, id: saved.id, name, size: resultSize, replaced: saved.replaced }, 201);
   }
 
   // ── 分片上传：放弃会话（取消 / 失败清理） ──
@@ -1023,7 +1052,7 @@ export async function handleAdminApi(
     const passwordCipher = password ? await encryptSecret(password, env.admin) : null;
     const downloadName =
       typeof body.download_name === "string" && body.download_name.trim() ? body.download_name.trim() : null;
-    const isMarket = !folderPath && body.is_market ? 1 : 0;   // 文件夹分享暂不进市场
+    const isMarket = body.is_market ? 1 : 0;
     const marketTitle =
       typeof body.market_title === "string" && body.market_title.trim() ? body.market_title.trim() : null;
     const marketDesc =
@@ -1137,10 +1166,31 @@ export async function handleAdminApi(
       );
     }
 
+    // 5. 目录内文件不参与自动清理（避免误删「刚上传还没建分享」的项目），
+    //    但把这类「孤立目录内容」的规模统计出来，由管理员自己决定是否手动删目录
+    const folderOrphan = await env.db
+      .prepare(
+        `SELECT COUNT(*) AS n, COALESCE(SUM(f.size), 0) AS bytes FROM files f
+         WHERE instr(f.name, '/') > 0
+           AND NOT EXISTS (SELECT 1 FROM shares s WHERE s.file_id = f.id)
+           AND NOT EXISTS (
+             SELECT 1 FROM shares s2
+              WHERE s2.folder_path IS NOT NULL
+                AND substr(f.name, 1, length(s2.folder_path) + 1) = s2.folder_path || '/')
+           AND NOT EXISTS (
+             SELECT 1 FROM direct_links dl
+              WHERE dl.folder_path IS NOT NULL
+                AND substr(f.name, 1, length(dl.folder_path) + 1) = dl.folder_path || '/')`
+      )
+      .first<{ n: number; bytes: number }>();
+
     return json({
       ok: true,
       deleted_shares: deleted.meta.changes ?? 0,
       deleted_orphan_files: orphanIds.length,
+      // 仅提示，不删除
+      orphan_folder_files: folderOrphan?.n ?? 0,
+      orphan_folder_bytes: folderOrphan?.bytes ?? 0,
     });
   }
 

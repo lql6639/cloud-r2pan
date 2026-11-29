@@ -256,6 +256,10 @@ const MIGRATION_STATEMENTS: string[] = [
   // ═══════════ 文件夹分享：folder_path 非空表示这条分享指向整个目录 ═══════════
   "ALTER TABLE shares ADD COLUMN folder_path TEXT",
   "ALTER TABLE direct_links ADD COLUMN folder_path TEXT",
+  // ═══════════ 目录/索引：文件按 name 查前缀、WebDAV 按 path 建树 ═══════════
+  "CREATE INDEX IF NOT EXISTS idx_files_name ON files(name)",
+  // 老数据 path 默认是 '/'，按 name 推出完整虚拟路径（WebDAV 才能看到目录结构）
+  "UPDATE files SET path = '/' || name WHERE path = '/' AND name <> ''",
 ];
 
 /**

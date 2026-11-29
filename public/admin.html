@@ -719,6 +719,7 @@ const I18N = {
     nFiles: '{n} 个文件',
     allFiles: '全部文件', noFiles: '还没有文件，上传一个试试', createShare: '创建分享', createDirect: '创建直链', del: '删除',
     tooLarge: '「{name}」超过 100 MB 限制', uploadOk: '「{name}」上传成功', uploadFail: '「{name}」上传失败',
+    uploadOkReplaced: '已覆盖同名文件「{name}」',
     uploadDone: '完成 ✅', uploadFailShort: '失败',
     uploadAborted: '「{name}」已取消，分片已清理', partRetry: '「{name}」分片 {n} 失败，重试中…',
     bigUploadOff: '「{name}」超过 100 MB，且大文件上传功能已在设置中关闭',
@@ -746,6 +747,7 @@ const I18N = {
     revoke: '撤销', noShares: '还没有分享链接，去「文件」页创建一个',
     confirmCleanupT: '清理失效分享', confirmCleanupD: '将删除所有已过期、已撤销、已达下载上限的分享链接。',
     cleanedN: '已清理 {n} 条失效分享', shareRevoked: '分享已撤销',
+    orphanFolderHint: '另有 {n} 个文件（{s}）在目录中且已无引用，为避免误删未自动清理；确认不需要可到「文件」页删掉对应文件夹',
     // 直链弹窗     // 直链弹窗 shareRevoked: '分享已撤销', 列表 列表
     directCreated: '直链已创建 ✨', directCreatedSub: '复制下面的链接直接下载',
     directUrlLabel: '直链（/d/xxx）',
@@ -1194,6 +1196,7 @@ const I18N = {
     nFiles: '{n} files',
     allFiles: 'All Files', noFiles: 'No files yet — upload one to get started', createShare: 'Share', createDirect: 'Direct', del: 'Delete',
     tooLarge: '"{name}" exceeds the 100 MB limit', uploadOk: '"{name}" uploaded', uploadFail: '"{name}" upload failed',
+    uploadOkReplaced: 'Overwrote existing file "{name}"',
     uploadDone: 'Done ✅', uploadFailShort: 'Failed',
     uploadAborted: '"{name}" cancelled, parts cleaned up', partRetry: '"{name}" part {n} failed, retrying…',
     bigUploadOff: '"{name}" exceeds 100 MB and large-file upload is disabled in Settings',
@@ -1221,6 +1224,7 @@ const I18N = {
     revoke: 'Revoke', noShares: 'No share links yet — create one in Files',
     confirmCleanupT: 'Clean up expired shares', confirmCleanupD: 'This will delete all expired, revoked and maxed-out share links.',
     cleanedN: 'Cleaned up {n} expired shares', shareRevoked: 'Share revoked',
+    orphanFolderHint: '{n} files ({s}) inside folders are no longer referenced and were kept to avoid accidental deletion; remove the folder manually if intended',
     // Direct links
     directCreated: 'Direct link created ✨', directCreatedSub: 'Copy the link below and share it',
     directUrlLabel: 'Direct link (/d/xxx)',
@@ -2982,11 +2986,11 @@ function uploadEntries(entries){
         continue;
       }
       try{
-        await uploadOne(file, name,
+        const res = await uploadOne(file, name,
           loaded => { live.set(key, Math.max(0, Math.min(file.size, loaded))); paint(); },
           single ? fn => { if(cancelBtn) cancelBtn.onclick = fn; } : null);
         ok++;
-        if(single) toast(t('uploadOk', { name }));
+        if(single) toast(res && res.replaced ? t('uploadOkReplaced', { name }) : t('uploadOk', { name }));
       }catch(err){
         bad++;
         if(single) toast(err && err.message === 'aborted' ? t('uploadAborted', { name }) : t('uploadFail', { name }), 'err');
@@ -3024,7 +3028,12 @@ function uploadSingle(file, name, onProgress){
     xhr.setRequestHeader('X-File-Name', encodeURIComponent(name));
     xhr.setRequestHeader('Content-Type', file.type || 'application/octet-stream');
     xhr.upload.onprogress = e => { if(e.lengthComputable) onProgress?.(e.loaded); };
-    xhr.onload = () => { if(xhr.status === 201) resolve(); else reject(new Error('HTTP ' + xhr.status)); };
+    xhr.onload = () => {
+      if(xhr.status !== 201) return reject(new Error('HTTP ' + xhr.status));
+      let body = null;
+      try{ body = JSON.parse(xhr.responseText); }catch(_){}
+      resolve(body || {});
+    };
     xhr.onerror = () => reject(new Error('network error'));
     xhr.send(file);
   });
@@ -3447,6 +3456,8 @@ async function loadShares(){
     if(!(await confirmDialog(t('confirmCleanupT'), t('confirmCleanupD'), false))) return;
     const r = await api('/api/admin/shares/cleanup', { method:'POST' });
     toast(t('cleanedN', {n: r.deleted}));
+    if(r.orphan_folder_files > 0)
+      toast(t('orphanFolderHint', { n: r.orphan_folder_files, s: fmtSize(r.orphan_folder_bytes) }));
     loadShares();
   };
   $$('[data-rv]').forEach(b => b.onclick = async () => {

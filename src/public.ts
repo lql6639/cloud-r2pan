@@ -460,6 +460,7 @@ export async function handleDownload(
   if (row.max_downloads && row.download_count >= row.max_downloads) return errorPage(req, 410, { zh: "下载次数已达上限", en: "Download Limit Reached" },
     { zh: `该资源允许下载 ${row.max_downloads} 次，名额已用完。`, en: `Download limit (${row.max_downloads}) reached.` });
 
+  // 下载计数与限额解耦：有限额时用原子条件更新防超额，不限额时也要照常累加
   if (row.max_downloads) {
     const r = await env.db.prepare(
       `UPDATE shares SET download_count = download_count + 1 WHERE id = ?1 AND download_count < ?2`
@@ -467,6 +468,8 @@ export async function handleDownload(
     if ((r.meta.changes ?? 0) === 0)
       return errorPage(req, 410, { zh: "下载次数已达上限", en: "Download Limit Reached" },
         { zh: `名额已用完。`, en: `Quota used up.` });
+  } else {
+    await env.db.prepare("UPDATE shares SET download_count = download_count + 1 WHERE id = ?1").bind(token).run();
   }
 
   if (row.password_hash && !(await verifyShareToken(env, token, new URL(req.url).search))) {
@@ -610,6 +613,7 @@ export async function handleDirectDownload(
   if (row.max_downloads && row.download_count >= row.max_downloads) return errorPage(req, 410, { zh: "下载次数已达上限", en: "Download Limit Reached" },
     { zh: `名额已用完。`, en: `Quota used up.` });
 
+  // 同上：直链的下载计数也与限额解耦
   if (row.max_downloads) {
     const r = await env.db.prepare(
       `UPDATE direct_links SET download_count = download_count + 1 WHERE id = ?1 AND download_count < ?2`
@@ -617,6 +621,8 @@ export async function handleDirectDownload(
     if ((r.meta.changes ?? 0) === 0)
       return errorPage(req, 410, { zh: "下载次数已达上限", en: "Download Limit Reached" },
         { zh: `名额已用完。`, en: `Quota used up.` });
+  } else {
+    await env.db.prepare("UPDATE direct_links SET download_count = download_count + 1 WHERE id = ?1").bind(token).run();
   }
 
   {
@@ -830,40 +836,57 @@ async function streamFolderZip(
   const headerCode = req.headers.get("x-activation-code");
   const activationCode = (urlCode || headerCode || "").trim().toUpperCase() || null;
 
-  ctx.waitUntil(
-    (async () => {
-      const codeRow = activationCode ? await findCodeByString(env, activationCode) : null;
-      const { browser, os } = parseUA(ua);
-      if (env.analytics) {
-        try {
-          env.analytics.writeDataPoint({
-            blobs: [
-              country, zipName, browser, os, token,
-              codeRow?.code ?? "none",
-              req.headers.get("cf-ip-latitude") ?? "",
-              req.headers.get("cf-ip-longitude") ?? "",
-              settings.storageProvider || "r2",
-            ],
-            doubles: [total, 1],
-            indexes: [token],
-          });
-        } catch { /* ignore */ }
-      }
-      await env.db.prepare(
-        `INSERT INTO download_logs(share_id, file_id, file_name, ip, ua, browser, os, country, bytes, created_at, activation_code)
-         VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)`
-      )
-        .bind(token, folderPath, zipName, ip, ua.slice(0, 500), browser, os, country, total, Date.now(), codeRow?.code ?? null)
-        .run();
-      await addTraffic(env, total);
-      if (codeRow) {
-        const dr = await deductQuota(env, codeRow, total);
-        if (!dr.ok) console.warn(`[code-decline] code=${codeRow.code} reason=${dr.reason} msg=${dr.message}`);
-      }
-    })()
+  /** 按「实际送出的字节」记账（客户端中断就不会记全额流量） */
+  const writeLog = (bytes: number) => {
+    ctx.waitUntil(
+      (async () => {
+        const codeRow = activationCode ? await findCodeByString(env, activationCode) : null;
+        const { browser, os } = parseUA(ua);
+        if (env.analytics) {
+          try {
+            env.analytics.writeDataPoint({
+              blobs: [
+                country, zipName, browser, os, token,
+                codeRow?.code ?? "none",
+                req.headers.get("cf-ip-latitude") ?? "",
+                req.headers.get("cf-ip-longitude") ?? "",
+                settings.storageProvider || "r2",
+              ],
+              doubles: [bytes, 1],
+              indexes: [token],
+            });
+          } catch { /* ignore */ }
+        }
+        await env.db.prepare(
+          `INSERT INTO download_logs(share_id, file_id, file_name, ip, ua, browser, os, country, bytes, created_at, activation_code)
+           VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)`
+        )
+          .bind(token, folderPath, zipName, ip, ua.slice(0, 500), browser, os, country, bytes, Date.now(), codeRow?.code ?? null)
+          .run();
+        await addTraffic(env, bytes);
+        if (codeRow) {
+          const dr = await deductQuota(env, codeRow, bytes);
+          if (!dr.ok) console.warn(`[code-decline] code=${codeRow.code} reason=${dr.reason} msg=${dr.message}`);
+        }
+      })()
+    );
+  };
+
+  // 边发边计数，flush 时按实际字节写日志；响应被取消时 flush 不执行，宁少记不多记
+  let sent = 0;
+  const counted = stream.pipeThrough(
+    new TransformStream<Uint8Array, Uint8Array>({
+      transform(chunk, controller) {
+        sent += chunk.byteLength;
+        controller.enqueue(chunk);
+      },
+      flush() {
+        writeLog(sent);
+      },
+    })
   );
 
-  return new Response(stream, { status: 200, headers });
+  return new Response(counted, { status: 200, headers });
 }
 
 /* ════════════════════════════════════════════════════════════════════
