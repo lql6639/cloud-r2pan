@@ -182,6 +182,7 @@ const I18N = {
     emptySearchDesc: '试试换个关键词',
     emptyMarketTitle: '下载市场还是空的',
     emptyMarketDesc: '管理员还没有公开任何文件',
+    filesLabel: '个文件',
     noDesc: '暂无描述',
     heatChampion: '👑 冠军',
     heatRank2: '🥈',
@@ -221,6 +222,7 @@ const I18N = {
     emptySearchDesc: 'Try a different keyword',
     emptyMarketTitle: 'Marketplace is empty',
     emptyMarketDesc: 'No public files yet from the administrator',
+    filesLabel: 'files',
     noDesc: 'No description',
     heatChampion: '👑 #1',
     heatRank2: '🥈 #2',
@@ -370,7 +372,7 @@ function render(items, total, page, size){
       <a class="card" href="${safeUrl}" style="animation-delay:${Math.min(i*40,400)}ms">
         ${showHeatBadge ? `<div class="heat ${heatClass}">${escapeHtml(heatLabel)}</div>` : ""}
         <div class="card-head">
-          <div class="icon">${iconFor(it.file_name)}</div>
+          <div class="icon">${it.is_folder ? '📁' : iconFor(it.file_name)}</div>
           <div style="flex:1;min-width:0">
             <div class="title" title="${safeTitle}">${safeTitle}${it.market_title && it.market_title !== it.file_name ? `<div class="alt" style="font-size:12px">${safeFileName}</div>` : ""}</div>
           </div>
@@ -378,7 +380,7 @@ function render(items, total, page, size){
         ${desc ? `<div class="desc" title="${safeDesc}">${safeDesc}</div>` : `<div class="desc" style="min-height:38px;color:rgba(255,255,255,.35);font-style:italic">${t('noDesc')}</div>`}
         <div class="meta">
           <div class="meta-left">
-            <span class="pill">📦 ${fmtSize(it.file_size)}</span>
+            <span class="pill">📦 ${fmtSize(it.file_size)}${it.is_folder && it.file_count ? ` · ${it.file_count} ${t('filesLabel')}` : ''}</span>
             <span class="pill">⬇️ ${(it.download_count || 0)} ${t('downloadsLabel')}</span>
             <span class="pill">👁 ${(it.market_views || 0)} ${t('viewsLabel')}</span>
           </div>

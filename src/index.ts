@@ -435,7 +435,13 @@ async function route(
     const { results }: any = await env.db
       .prepare(
         `SELECT s.id AS share_id, s.created_at, s.download_count, s.market_views, s.market_title, s.market_desc, s.folder_path,
-              COALESCE(f.name, s.folder_path) AS file_name, f.size AS file_size, f.mime AS file_mime
+              COALESCE(f.name, s.folder_path) AS file_name, f.size AS file_size, f.mime AS file_mime,
+              (SELECT COUNT(*) FROM files ff
+                WHERE s.folder_path IS NOT NULL
+                  AND substr(ff.name, 1, length(s.folder_path) + 1) = s.folder_path || '/') AS folder_count,
+              (SELECT COALESCE(SUM(ff.size), 0) FROM files ff
+                WHERE s.folder_path IS NOT NULL
+                  AND substr(ff.name, 1, length(s.folder_path) + 1) = s.folder_path || '/') AS folder_size
        FROM shares s LEFT JOIN files f ON f.id = s.file_id
        WHERE 1=1 ${activeFilter} ${qFilter}
        ORDER BY ${orderBy}
@@ -451,9 +457,11 @@ async function route(
       sort,
       items: (results ?? []).map((r: any) => ({
         ...r,
-        // 文件夹分享：补上目录名与标记，前端按 folder 展示
+        // 文件夹分享：补上目录名、聚合大小与标记，前端按 folder 展示
         is_folder: !!r.folder_path,
         file_name: r.folder_path ? r.folder_path + '/' : r.file_name,
+        file_size: r.folder_path ? (r.folder_size ?? 0) : r.file_size,
+        file_count: r.folder_path ? (r.folder_count ?? 0) : undefined,
         // 前端算热度就够了，这里也给一个数值方便
         heat: (r.market_views || 0) + (r.download_count || 0) * 3,
         url: `/s/${r.share_id}`,
