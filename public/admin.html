@@ -541,6 +541,13 @@ body {
   background: #fff; box-shadow: var(--shadow-switch-thumb); transition: transform .25s cubic-bezier(.22,1.2,.36,1); }
 .switch input:checked + .track { background: linear-gradient(180deg,#3d9bff,#0a7cff); }
 .switch input:checked + .track .thumb { transform: translateX(20px); }
+/* 开关行（标签 + 说明 + iOS 开关） */
+.switch-row { display: flex; align-items: center; justify-content: space-between; gap: 14px;
+  padding: 12px 14px; border-radius: 14px; cursor: pointer;
+  background: var(--sf-input); border: 1px solid var(--stroke); }
+.switch-row .switch-txt { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.switch-row .switch-txt b { font-size: 13.5px; font-weight: 600; color: var(--text-2); }
+.switch-row .switch-txt i { font-style: normal; font-size: 12px; color: var(--text-3); line-height: 1.45; }
 
 /* ── 模态框（底部弹层风格） ───────────── */
 .modal-mask { position: fixed; inset: 0; z-index: 100; display: flex; align-items: flex-end; justify-content: center;
@@ -3173,11 +3180,16 @@ function openShareModal(fileId, folderPath){
       <div class="tip">${esc(t('maxTip'))}</div>
     </div>
     <div class="field">
-      <label style="display:flex;align-items:center;gap:8px;cursor:pointer">
-        <input type="checkbox" id="sh-market" style="width:16px;height:16px">
-        <span>${esc(t('publishMarketOpt'))}</span>
+      <label class="switch-row">
+        <span class="switch-txt">
+          <b>${esc(t('publishMarketOpt'))}</b>
+          <i>${esc(t('publishMarketHint'))}</i>
+        </span>
+        <span class="switch" style="flex:none">
+          <input type="checkbox" id="sh-market">
+          <span class="track"><span class="thumb"></span></span>
+        </span>
       </label>
-      <div class="tip">${esc(t('publishMarketHint'))}</div>
     </div>
     <div id="sh-market-fields" style="display:none">
       <div class="field">
