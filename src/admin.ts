@@ -620,8 +620,8 @@ export async function handleAdminApi(
       ).bind(sinceMs).all<{ file_id: string; file_name: string; downloads: number; bytes: number }>(),
       // 全时段下载 TOP10 分享
       env.db.prepare(
-        `SELECT s.id AS share_id, s.download_count AS downloads, s.created_at, s.is_market, s.revoked,
-                COALESCE(f.name, s.market_title, '') AS file_name
+        `SELECT s.id AS share_id, s.download_count AS downloads, s.created_at, s.is_market, s.revoked, s.folder_path,
+                COALESCE(f.name, s.folder_path, s.market_title, '') AS file_name
          FROM shares s LEFT JOIN files f ON f.id = s.file_id
          ORDER BY s.download_count DESC, s.created_at DESC LIMIT 10`
       ).all(),
@@ -645,7 +645,12 @@ export async function handleAdminApi(
       days,
       daily,
       top_files: topFiles.results ?? [],
-      top_shares: topShares.results ?? [],
+      // 文件夹分享没有 f.name，用 folder_path 补名并打标记
+      top_shares: ((topShares.results ?? []) as any[]).map((r) => ({
+        ...r,
+        is_folder: !!r.folder_path,
+        file_name: r.folder_path ? r.folder_path + "/" : r.file_name,
+      })),
     });
   }
 

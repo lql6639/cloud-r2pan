@@ -471,6 +471,7 @@ body {
 .btn-tiny { border: none; background: transparent; color: var(--text-3); cursor: pointer;
   font-size: 12px; padding: 0 4px; line-height: 1; }
 .btn-tiny:hover { color: var(--text); }
+.ficon.dir { font-size: 10.5px; letter-spacing: 0; white-space: nowrap; }
 .dim-note { color: var(--text-3); font-size: 12px; margin-left: 8px; }
 .upload-item .name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .upload-item.done .prog i { background: linear-gradient(90deg,#34d399,#10b981); }
@@ -2584,7 +2585,7 @@ async function loadTrendCharts(days){
     : `<div class="empty" style="padding:14px">${esc(t('noTopData'))}</div>`;
   $('#top-shares').innerHTML = shares.length ? `<table class="tbl"><tbody>${shares.map((r, i) => `
     <tr><td class="num" style="width:30px;color:var(--text-3)">${i + 1}</td>
-    <td class="name-cell" title="${esc(r.file_name)}">${ficon(r.file_name)} ${esc(r.file_name)}</td>
+    <td class="name-cell" title="${esc(r.file_name)}">${r.is_folder ? '<span class="ficon dir" style="color:#f5b942">文件夹</span>' : ficon(r.file_name)} ${esc(r.file_name)}</td>
     <td class="num">${r.downloads}</td>
     <td class="num">${r.revoked ? '🚫' : (r.is_market ? '🛒' : '🔗')}</td>
     <td class="num">${fmtTime(r.created_at)}</td></tr>`).join('')}</tbody></table>`
@@ -2709,7 +2710,7 @@ function renderTreeRows(files){
       const open = _openFolders.has(d.path);
       rows.push(`
         <tr>
-          <td><span class="ficon" style="color:#f5b942;font-size:19px">&#128193;</span></td>
+          <td><span class="ficon dir" style="color:#f5b942">文件夹</span></td>
           <td class="name-cell" title="${esc(d.path)}">
             ${indent(depth)}<button class="btn-tiny" data-toggle="${esc(d.path)}" aria-label="toggle">${open ? '▾' : '▸'}</button>
             <b>${esc(d.name)}/</b>
@@ -3427,7 +3428,7 @@ async function loadShares(){
           const pw = s.has_password ? (s.password_plain || '') : null;
           return `
           <tr>
-            <td class="name-cell">${s.is_folder ? '<span class="ficon" style="color:#f5b942;font-size:19px">&#128193;</span>' : ficon(s.file_name)} ${esc(s.file_name)}${s.download_name && s.download_name !== s.file_name ? `<div style="font-size:11px;color:#6ee7b7;margin-top:2px">↳ ${esc(s.download_name)}</div>` : ''}</td>
+            <td class="name-cell">${s.is_folder ? '<span class="ficon dir" style="color:#f5b942">文件夹</span>' : ficon(s.file_name)} ${esc(s.file_name)}${s.download_name && s.download_name !== s.file_name ? `<div style="font-size:11px;color:#6ee7b7;margin-top:2px">↳ ${esc(s.download_name)}</div>` : ''}</td>
             <td class="mono">${s.has_password?'🔒 ':''}<a href="/s/${s.id}" target="_blank" style="color:var(--blue);text-decoration:none">/s/${s.id}</a></td>
             <td class="mono">${pw ? `<span id="pw-${s.id}" style="font-family:ui-monospace,'SF Mono',monospace;color:#fde68a">••••••</span>
               <button class="btn sm" data-pw="${s.id}" data-val="${esc(pw)}" style="padding:2px 8px;font-size:11px;margin-left:4px">👁</button>
@@ -3639,7 +3640,7 @@ async function loadDirectLinks(){
         </tr></thead>
         <tbody>${direct_links.map(d => `
           <tr>
-            <td class="name-cell">${d.is_folder ? '<span class="ficon" style="color:#f5b942;font-size:19px">&#128193;</span>' : ficon(d.file_name)} ${esc(d.file_name)}${d.download_name && d.download_name !== d.file_name ? `<div style="font-size:11px;color:#6ee7b7;margin-top:2px">↳ ${esc(d.download_name)}</div>` : ''}</td>
+            <td class="name-cell">${d.is_folder ? '<span class="ficon dir" style="color:#f5b942">文件夹</span>' : ficon(d.file_name)} ${esc(d.file_name)}${d.download_name && d.download_name !== d.file_name ? `<div style="font-size:11px;color:#6ee7b7;margin-top:2px">↳ ${esc(d.download_name)}</div>` : ''}</td>
             <td class="mono"><a href="/d/${d.id}" target="_blank" style="color:#fde68a;text-decoration:none">/d/${d.id}</a>
               <button class="btn sm" data-cdl="${location.origin}/d/${d.id}" style="padding:1px 6px;font-size:10px;margin-left:4px">📋</button></td>
             <td>${d.notes ? esc(d.notes) : '<span style="color:var(--text-3)">—</span>'}</td>
