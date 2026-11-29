@@ -455,8 +455,17 @@ body {
 .dropzone .icon { font-size: 34px; margin-bottom: 10px; }
 .dropzone .t { font-size: 15px; font-weight: 650; }
 .dropzone .d { margin-top: 6px; font-size: 12.5px; color: var(--text-3); }
-.dropzone .dz-actions { margin-top: 14px; display: flex; gap: 10px; justify-content: center; flex-wrap: wrap; }
-.dropzone .dz-actions .btn { position: relative; z-index: 1; }
+.up-pick { display: flex; flex-direction: column; gap: 12px; margin-top: 4px; }
+.up-pick-item { display: flex; align-items: center; gap: 14px; width: 100%; text-align: left;
+  padding: 16px 18px; border-radius: 16px; cursor: pointer; font-family: inherit;
+  background: var(--sf-input); border: 1px solid var(--stroke-strong); color: var(--text);
+  transition: all .16s;
+}
+.up-pick-item:hover { background: var(--btn-hover-bg); transform: translateY(-1px); }
+.up-pick-ic { font-size: 24px; flex: none; }
+.up-pick-txt { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.up-pick-txt b { font-size: 15px; font-weight: 650; }
+.up-pick-txt i { font-style: normal; font-size: 12px; color: var(--text-3); }
 .btn-tiny { border: none; background: transparent; color: var(--text-3); cursor: pointer;
   font-size: 12px; padding: 0 4px; line-height: 1; }
 .btn-tiny:hover { color: var(--text); }
@@ -690,6 +699,10 @@ const I18N = {
     dropDesc: '单文件最大 100 MB（Workers 请求限制）· 支持整目录上传',
     dropDescBig: '≤100 MB 直传 · 更大文件自动分片上传 · 支持整目录上传（可在设置中关闭）',
     pickFiles: '选择文件', pickFolder: '选择文件夹',
+    uploadPickTitle: '上传',
+    uploadPickSub: '选择要上传的内容：单个/多个文件，或整个文件夹（保留目录结构）',
+    uploadPickFilesHint: '可多选，单个文件最大 100 MB（大文件自动分片）',
+    uploadPickFolderHint: '整个目录连同子目录一起上传，浏览器会请求一次目录授权',
     folderFallbackTip: '若面板里无法选中文件夹，直接把文件夹拖到上面的虚线框即可',
     folderEmpty: '文件夹是空的，没有可上传的文件',
     filesUnit: '个文件', downloadZip: '打包下载',
@@ -1159,6 +1172,10 @@ const I18N = {
     dropDesc: 'Max 100 MB per file (Workers limit) · Whole folders supported',
     dropDescBig: '≤100 MB direct upload · Larger files auto-chunked · Whole folders supported (toggle in Settings)',
     pickFiles: 'Choose files', pickFolder: 'Choose folder',
+    uploadPickTitle: 'Upload',
+    uploadPickSub: 'Pick files, or a whole folder (directory structure is kept)',
+    uploadPickFilesHint: 'Multi-select supported, up to 100 MB each (larger files are chunked)',
+    uploadPickFolderHint: 'Uploads the folder with all subfolders; the browser asks for permission once',
     folderFallbackTip: 'If folders cannot be selected in the dialog, just drag the folder into the dashed box above',
     folderEmpty: 'The folder is empty — nothing to upload',
     filesUnit: 'files', downloadZip: 'Download zip',
@@ -2613,10 +2630,6 @@ async function loadFiles(){
       <div class="icon">☁️</div>
       <div class="t">${esc(t('dropTitle'))}</div>
       <div class="d">${esc(chunkSupported() ? t('dropDescBig') : t('dropDesc'))}</div>
-      <div class="dz-actions">
-        <button type="button" class="btn sm primary" id="pick-files">📄 ${esc(t('pickFiles'))}</button>
-        <button type="button" class="btn sm" id="pick-folder">📁 ${esc(t('pickFolder'))}</button>
-      </div>
       <input type="file" id="file-input" multiple hidden>
       <input type="file" id="folder-input" webkitdirectory directory multiple hidden>
     </div>
@@ -2768,31 +2781,8 @@ function bindFileTableEvents(){
 function bindDropzone(){
   const dz = $('#dropzone'), fi = $('#file-input'), fdi = $('#folder-input');
   if(!dz) return;
-  $('#pick-files').onclick = e => { e.stopPropagation(); fi.click(); };
-  $('#pick-folder').onclick = async e => {
-    e.stopPropagation();
-    // 优先用 File System Access API 的目录选择器：选出来的必然是目录，不会出现
-    // macOS 原生面板把文件也列出来、点到文件就返回空目录的情况
-    if(typeof window.showDirectoryPicker === 'function'){
-      let dir = null;
-      try{
-        dir = await window.showDirectoryPicker({ id: 'r2pan-folder', mode: 'read' });
-      }catch(err){
-        if(err && (err.name === 'AbortError' || err.name === 'NotAllowedError')) return;  // 用户取消
-        dir = null;   // 其他异常 → 回退老 input
-      }
-      if(dir){
-        const list = [];
-        await walkDirHandle(dir, dir.name, list);
-        uploadEntries(list);
-        return;
-      }
-    }
-    // 不支持目录选择器的浏览器：退回 input，并提示可直接拖拽（部分 Chromium 会退化成"选文件"面板，文件夹选不中）
-    toast(t('folderFallbackTip'));
-    fdi.click();
-  };
-  dz.onclick = () => fi.click();
+  // 整个拖拽区就是一个上传入口：点一下弹出「文件 / 文件夹」二选一
+  dz.onclick = () => openUploadPicker();
   dz.ondragover = e => { e.preventDefault(); dz.classList.add('over'); };
   dz.ondragleave = () => dz.classList.remove('over');
   dz.ondrop = async e => {
@@ -2805,6 +2795,53 @@ function bindDropzone(){
     const list = [...fdi.files].map(file => ({ file, path: file.webkitRelativePath || '' }));
     fdi.value = ''; uploadEntries(list);
   };
+}
+
+/** 点击上传 → 选文件还是选文件夹 */
+function openUploadPicker(){
+  openModal(`
+    <h3>${esc(t('uploadPickTitle'))}</h3>
+    <div class="sub">${esc(t('uploadPickSub'))}</div>
+    <div class="up-pick">
+      <button class="up-pick-item" id="up-pick-files">
+        <span class="up-pick-ic">📄</span>
+        <span class="up-pick-txt"><b>${esc(t('pickFiles'))}</b><i>${esc(t('uploadPickFilesHint'))}</i></span>
+      </button>
+      <button class="up-pick-item" id="up-pick-folder">
+        <span class="up-pick-ic">📁</span>
+        <span class="up-pick-txt"><b>${esc(t('pickFolder'))}</b><i>${esc(t('uploadPickFolderHint'))}</i></span>
+      </button>
+    </div>
+    <div class="actions">
+      <button class="btn" data-x>${esc(t('cancel'))}</button>
+    </div>`);
+  $('[data-x]').onclick = closeModal;
+  $('#up-pick-files').onclick = () => { closeModal(); $('#file-input').click(); };
+  $('#up-pick-folder').onclick = () => { closeModal(); pickFolder(); };
+}
+
+/** 选文件夹：优先 File System Access 目录选择器，不支持时回退 input */
+async function pickFolder(){
+  const fdi = $('#folder-input');
+  if(!fdi) return;
+  if(typeof window.showDirectoryPicker === 'function'){
+    let dir = null;
+    try{
+      dir = await window.showDirectoryPicker({ id: 'r2pan-folder', mode: 'read' });
+    }catch(err){
+      if(err && (err.name === 'AbortError' || err.name === 'NotAllowedError')) return;  // 用户取消
+      dir = null;   // 其他异常 → 回退老 input
+    }
+    if(dir){
+      const list = [];
+      await walkDirHandle(dir, dir.name, list);
+      uploadEntries(list);
+      return;
+    }
+  }
+  // 不支持目录选择器的浏览器：退回 input，并提示可直接拖拽（部分 Chromium 会退化成"选文件"面板，文件夹选不中）
+  toast(t('folderFallbackTip'));
+  fdi.click();
 }
 
 /* ── File System Access API：递归读取目录句柄 ── */
