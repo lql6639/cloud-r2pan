@@ -2662,15 +2662,17 @@ function buildFileTree(files){
 
 /** 递归统计目录：文件数 / 总大小 / 分享数 / 下载量 */
 function dirStat(node){
-  let count = node.files.length, size = 0, shares = 0, downloads = 0;
+  let count = node.files.length, size = 0, shares = 0, downloads = 0, updated = 0;
   for(const f of node.files){
     size += f.size || 0; shares += f.share_count || 0; downloads += f.download_count || 0;
+    updated = Math.max(updated, f.uploaded_at || 0);
   }
   for(const c of node.dirs.values()){
     const s = dirStat(c);
     count += s.count; size += s.size; shares += s.shares; downloads += s.downloads;
+    updated = Math.max(updated, s.updated);
   }
-  return { count, size, shares, downloads };
+  return { count, size, shares, downloads, updated };
 }
 
 /** 渲染目录树行：文件夹一行、可展开，文件缩进排在所属目录下 */
@@ -2686,7 +2688,7 @@ function renderTreeRows(files){
       const open = _openFolders.has(d.path);
       rows.push(`
         <tr>
-          <td>📁</td>
+          <td><span class="ficon" style="color:#f5b942">文件夹</span></td>
           <td class="name-cell" title="${esc(d.path)}">
             ${indent(depth)}<button class="btn-tiny" data-toggle="${esc(d.path)}" aria-label="toggle">${open ? '▾' : '▸'}</button>
             <b>${esc(d.name)}/</b>
@@ -2695,10 +2697,10 @@ function renderTreeRows(files){
           <td class="num">${fmtSize(st.size)}</td>
           <td class="num">${st.shares}</td>
           <td class="num">${st.downloads}</td>
-          <td class="num">—</td>
+          <td class="num">${st.updated ? fmtTime(st.updated) : '—'}</td>
           <td><div class="actions-cell">
             <button class="btn sm primary" data-fshare="${esc(d.path)}">${esc(t('createShare'))}</button>
-            <button class="btn sm" data-fzip="${esc(d.path)}" style="background:rgba(52,211,153,0.15);border-color:rgba(52,211,153,0.35);color:#6ee7b7">⬇ ${esc(t('downloadZip'))}</button>
+            <button class="btn sm" data-fzip="${esc(d.path)}" style="background:rgba(52,211,153,0.15);border-color:rgba(52,211,153,0.35);color:#6ee7b7">${esc(t('downloadZip'))}</button>
             <button class="btn sm danger" data-fdel="${esc(d.path)}" data-n="${st.count}">${esc(t('del'))}</button>
           </div></td>
         </tr>`);
