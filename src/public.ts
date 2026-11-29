@@ -169,7 +169,7 @@ async function verifyShareToken(env: Env, token: string, query: string): Promise
  */
 
 /** 可预览类型 */
-export type PreviewKind = "image" | "video" | "audio" | "pdf" | "text" | "zip" | "none";
+export type PreviewKind = "image" | "video" | "audio" | "pdf" | "text" | "zip" | "folder" | "none";
 
 const PREVIEW_IMAGE_EXT = ["png", "jpg", "jpeg", "gif", "webp", "bmp", "svg", "avif", "ico"];
 const PREVIEW_VIDEO_EXT = ["mp4", "webm", "mov", "m4v", "ogv", "mkv"];
@@ -307,7 +307,8 @@ export async function handleShareInfo(req: Request, env: Env, token: string): Pr
       position: settings.codesFloatingButtonPosition,
     },
     preview: (() => {
-      const kind = previewKind(row.mime, row.name);
+      // 文件夹分享：预览即「查看目录清单」，不算文件类型
+      const kind = row.folder_path ? "folder" : previewKind(row.mime, row.name);
       const usage = globalPreviewUsage(settings);
       return {
         enabled: kind !== "none" && status === "ok",
@@ -741,47 +742,66 @@ async function streamFile(
     headers.set("content-range", `bytes ${range.offset}-${range.offset + servedLen - 1}/${row.size}`);
   }
 
-  // 后台记录
-  const bytes = servedLen;
+  // 后台记录：按「实际送出的字节」记账（客户端中途断开时 flush 不执行，宁少记不多记）
   const codeId = codeRow ? codeRow.code : null;
-  ctx.waitUntil(
-    (async () => {
-      const { browser, os } = parseUA(ua);
+  const writeLog = (bytes: number) => {
+    ctx.waitUntil(
+      (async () => {
+        const { browser, os } = parseUA(ua);
 
-      if (env.analytics) {
-        try {
-          const latitude = req.headers.get("cf-ip-latitude") ?? "";
-          const longitude = req.headers.get("cf-ip-longitude") ?? "";
-          env.analytics.writeDataPoint({
-            blobs: [
-              country, row.name, browser, os, token,
-              codeId ?? "none", latitude, longitude,
-              settings.storageProvider || "r2",
-            ],
-            doubles: [bytes, 1],
-            indexes: [token],
-          });
-        } catch { /* ignore */ }
-      }
-
-      await env.db.prepare(
-        `INSERT INTO download_logs(share_id, file_id, file_name, ip, ua, browser, os, country, bytes, created_at, activation_code)
-         VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)`
-      )
-        // 直链也记 download_logs —— share_id 字段存 direct link token 方便追踪
-        .bind(token, row.file_id, row.name, ip, ua.slice(0, 500), browser, os, country, bytes, Date.now(), codeId)
-        .run();
-      await addTraffic(env, bytes);
-      if (codeRow) {
-        const dr = await deductQuota(env, codeRow, bytes);
-        if (!dr.ok) {
-          console.warn(`[code-decline] code=${codeRow.code} reason=${dr.reason} msg=${dr.message}`);
+        if (env.analytics) {
+          try {
+            const latitude = req.headers.get("cf-ip-latitude") ?? "";
+            const longitude = req.headers.get("cf-ip-longitude") ?? "";
+            env.analytics.writeDataPoint({
+              blobs: [
+                country, row.name, browser, os, token,
+                codeId ?? "none", latitude, longitude,
+                settings.storageProvider || "r2",
+              ],
+              doubles: [bytes, 1],
+              indexes: [token],
+            });
+          } catch { /* ignore */ }
         }
-      }
-    })()
+
+        await env.db.prepare(
+          `INSERT INTO download_logs(share_id, file_id, file_name, ip, ua, browser, os, country, bytes, created_at, activation_code)
+           VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)`
+        )
+          // 直链也记 download_logs —— share_id 字段存 direct link token 方便追踪
+          .bind(token, row.file_id, row.name, ip, ua.slice(0, 500), browser, os, country, bytes, Date.now(), codeId)
+          .run();
+        await addTraffic(env, bytes);
+        if (codeRow) {
+          const dr = await deductQuota(env, codeRow, bytes);
+          if (!dr.ok) {
+            console.warn(`[code-decline] code=${codeRow.code} reason=${dr.reason} msg=${dr.message}`);
+          }
+        }
+      })()
+    );
+  };
+
+  if (!obj.body || req.method === "HEAD") {
+    writeLog(servedLen);
+    return new Response(req.method === "HEAD" ? null : obj.body, { status: range ? 206 : 200, headers });
+  }
+
+  let sent = 0;
+  const counted = obj.body.pipeThrough(
+    new TransformStream<Uint8Array, Uint8Array>({
+      transform(chunk, controller) {
+        sent += chunk.byteLength;
+        controller.enqueue(chunk);
+      },
+      flush() {
+        writeLog(sent);
+      },
+    })
   );
 
-  return new Response(obj.body, { status: range ? 206 : 200, headers });
+  return new Response(counted, { status: range ? 206 : 200, headers });
 }
 
 /* ════════════════════════════════════════════════════════════════════
@@ -1028,7 +1048,8 @@ export async function handlePreviewOpen(req: Request, env: Env, token: string): 
   if (row.expires_at && row.expires_at < Date.now()) return json({ ok: false, error: "expired" }, { status: 410 });
   if (row.max_downloads && row.download_count >= row.max_downloads) return json({ ok: false, error: "maxed" }, { status: 410 });
 
-  const kind = previewKind(row.mime, row.name);
+  const isFolder = !!row.folder_path;
+  const kind = isFolder ? "folder" : previewKind(row.mime, row.name);
   if (kind === "none") return json({ ok: false, error: "not_previewable" }, { status: 415 });
 
   // 访问密码：复用下载授权令牌 t（由 /verify 颁发）
@@ -1074,16 +1095,25 @@ export async function handlePreviewOpen(req: Request, env: Env, token: string): 
   const pv = await issuePreviewToken(env, token);
   const remaining = quota.limit > 0 ? Math.max(0, quota.limit - quota.used) : -1;
   const codeSuffix = codeParam ? `&code=${encodeURIComponent(codeParam)}` : "";
+  // 文件夹：预览内容就是目录清单（复用分享页/前端的 zip 目录树渲染）
+  const folderEntries = isFolder
+    ? (await listFolderFiles(env, row.folder_path!)).map((f) => ({
+        name: f.name.slice(folderPrefix(row.folder_path!).length),
+        size: f.size,
+        is_dir: false,
+      }))
+    : null;
   return json({
     ok: true,
     kind,
+    entries: folderEntries,
     name: row.download_name || row.name,
     size: row.size,
     mime: row.mime,
     limit: quota.limit,
     used: quota.used,
     remaining,
-    raw_url: `/s/${token}/preview/raw?pv=${encodeURIComponent(pv)}${codeSuffix}`,
+    raw_url: isFolder ? null : `/s/${token}/preview/raw?pv=${encodeURIComponent(pv)}${codeSuffix}`,
     zip_url: kind === "zip" ? `/s/${token}/preview/zip?pv=${encodeURIComponent(pv)}` : null,
   });
 }

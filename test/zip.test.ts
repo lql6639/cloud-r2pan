@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { crc32 } from "node:zlib";
-import { createZipStream } from "../src/zip.ts";
+import { crc32, inflateRawSync } from "node:zlib";
+import { createZipStream, shouldCompress } from "../src/zip.ts";
 
 const enc = new TextEncoder();
 
@@ -104,4 +104,37 @@ test("zip: 源文件缺失时跳过该条目而不是写坏包", async () => {
 
   const eocd = zip.length - 22;
   assert.equal(u16(zip, eocd + 10), 1, "只剩 1 个条目");
+});
+
+test("zip: 文本类走 deflate 且能还原", async () => {
+  const text = "hello world\n".repeat(400); // 约 4.8KB 可压缩内容
+  const zip = await buildZip([{ key: "k", name: "notes.txt", data: text }]);
+
+  const nameLen = u16(zip, 26);
+  const dataStart = 30 + nameLen;
+  const cdOffset = u32(zip, zip.length - 22 + 16);
+  assert.equal(u16(zip, cdOffset + 10), 8, "中央目录 method 应为 8(deflate)");
+
+  const compSize = u32(zip, cdOffset + 20);
+  const uncompSize = u32(zip, cdOffset + 24);
+  assert.equal(uncompSize, enc.encode(text).byteLength, "原始大小");
+  assert.ok(compSize < uncompSize, "压缩后应更小");
+
+  const raw = inflateRawSync(Buffer.from(zip.subarray(dataStart, dataStart + compSize)));
+  assert.equal(raw.toString("utf8"), text, "解压结果应与原文一致");
+});
+
+test("zip: 已压缩类型保持 store", async () => {
+  const zip = await buildZip([{ key: "k", name: "photo.png", data: "x".repeat(4096) }]);
+  const cdOffset = u32(zip, zip.length - 22 + 16);
+  assert.equal(u16(zip, cdOffset + 10), 0, "png 应 store");
+  assert.equal(u32(zip, cdOffset + 20), u32(zip, cdOffset + 24), "store 时两个大小相等");
+});
+
+test("shouldCompress: 体积与类型门槛", () => {
+  assert.equal(shouldCompress("a.md", 4096), true);
+  assert.equal(shouldCompress("src/a.ts", 4096), true);
+  assert.equal(shouldCompress("a.png", 4096), false);
+  assert.equal(shouldCompress("a.txt", 100), false);              // 太小不值得
+  assert.equal(shouldCompress("a.txt", 100 * 1024 * 1024), false); // 太大怕超 CPU
 });

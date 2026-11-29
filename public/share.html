@@ -852,24 +852,28 @@ function render(d, siteName, oauthErr, oauthProviders){
     }catch{ body.innerHTML = `<div class="pv-warn">${esc(t('previewFail'))}</div>`; }
   }
 
+  // 目录树渲染（zip 清单预览与文件夹预览共用）
+  function renderEntryList(body, entries, truncated){
+    if(!entries.length){ body.innerHTML = `<div class="pv-empty">${esc(t('zipEmpty'))}</div>`; return; }
+    body.innerHTML = `<div class="sub" style="margin-bottom:8px">${esc(t('zipTitle'))} · ${entries.length}</div>
+      <div class="pv-zip-list">${entries.map(e => {
+        const depth = Math.max(0, e.name.replace(/\/$/, '').split('/').length - 1);
+        const leaf = e.name.replace(/\/$/, '').split('/').pop();
+        return `
+        <div class="pv-zip-item" style="padding-left:${14 + depth * 15}px">
+          <span>${e.is_dir ? '📁' : '📄'}</span>
+          <span class="nm">${esc(depth ? leaf : e.name)}</span>
+          ${e.is_dir ? '' : `<span class="sz">${esc(fmtSize(e.size))}</span>`}
+        </div>`; }).join('')}</div>
+      ${truncated ? `<div class="pv-warn">${esc(t('zipTruncated'))}</div>` : ''}`;
+  }
+
   async function renderPreviewZip(body, zipUrl){
     try{
       const r = await fetch(zipUrl, { cache:'no-store' });
       const j = await r.json().catch(() => ({}));
       if(!r.ok || !j.ok){ body.innerHTML = `<div class="pv-warn">${esc(t('previewFail'))}</div>`; return; }
-      const entries = j.entries || [];
-      if(!entries.length){ body.innerHTML = `<div class="pv-empty">${esc(t('zipEmpty'))}</div>`; return; }
-      body.innerHTML = `<div class="sub" style="margin-bottom:8px">${esc(t('zipTitle'))} · ${entries.length}</div>
-        <div class="pv-zip-list">${entries.map(e => {
-          const depth = Math.max(0, e.name.replace(/\/$/, '').split('/').length - 1);
-          const leaf = e.name.replace(/\/$/, '').split('/').pop();
-          return `
-          <div class="pv-zip-item" style="padding-left:${14 + depth * 15}px">
-            <span>${e.is_dir ? '📁' : '📄'}</span>
-            <span class="nm">${esc(depth ? leaf : e.name)}</span>
-            ${e.is_dir ? '' : `<span class="sz">${esc(fmtSize(e.size))}</span>`}
-          </div>`; }).join('')}</div>
-        ${j.truncated ? `<div class="pv-warn">${esc(t('zipTruncated'))}</div>` : ''}`;
+      renderEntryList(body, j.entries || [], j.truncated);
     }catch{ body.innerHTML = `<div class="pv-warn">${esc(t('previewFail'))}</div>`; }
   }
 
@@ -934,6 +938,7 @@ function render(d, siteName, oauthErr, oauthProviders){
     else if(j.kind === 'pdf')   body.innerHTML = `<iframe src="${esc(rawUrl)}" title="${esc(d.name)}"></iframe>`;
     else if(j.kind === 'text')  await renderPreviewText(body, meta, rawUrl);
     else if(j.kind === 'zip')   await renderPreviewZip(body, j.zip_url);
+    else if(j.kind === 'folder') renderEntryList(body, j.entries || [], false);
     else body.innerHTML = `<div class="pv-warn">${esc(t('previewNotSupported'))}</div>`;
   }
   document.getElementById('pv')?.addEventListener('click', openPreview);

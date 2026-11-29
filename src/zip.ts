@@ -6,6 +6,10 @@
  *   本地头先写 crc=0、大小=0，真实 crc/大小放在数据块之后的数据描述符里，
  *   最后再写中央目录（此时 crc 都已算完）。这样内存占用恒定在单个 chunk。
  *
+ * 压缩策略：文本类文件用 deflate（CompressionStream('deflate-raw')），
+ *   其余（图片/视频/压缩包等已经压过的）保持 store，避免白烧 CPU。
+ *   单文件超过 DEFLATE_MAX_ENTRY 或总量过大时不压，防止 Worker CPU 超时。
+ *
  * 限制：单文件/总大小必须 < 4GB（经典 ZIP 上限，不做 zip64）。
  */
 
@@ -20,6 +24,27 @@ export interface ZipEntrySource {
 
 /** 经典 ZIP 单条目/总大小上限 */
 export const ZIP_MAX_BYTES = 0xffffffff;
+
+/** 单条目压缩上限：超过就直接存，避免一次 deflate 吃掉太多 CPU */
+const DEFLATE_MAX_ENTRY = 32 * 1024 * 1024;
+
+/** 值得压缩的扩展名（文本/源码类） */
+const COMPRESSIBLE_EXT = new Set([
+  "txt", "md", "markdown", "json", "jsonc", "js", "mjs", "cjs", "ts", "tsx", "jsx",
+  "css", "scss", "less", "html", "htm", "xml", "svg", "yml", "yaml", "toml", "ini",
+  "csv", "tsv", "log", "sql", "sh", "bash", "zsh", "py", "rb", "go", "rs", "java",
+  "c", "h", "cpp", "hpp", "cs", "php", "lua", "vue", "svelte", "gitignore", "env",
+]);
+
+/** 该条目是否值得 deflate */
+export function shouldCompress(name: string, size: number): boolean {
+  if (typeof CompressionStream === "undefined") return false;   // 运行时不支持就退回 store
+  if (size <= 512 || size > DEFLATE_MAX_ENTRY) return false;    // 太小不值得，太大怕超 CPU
+  const base = name.split("/").pop() || name;
+  const dot = base.lastIndexOf(".");
+  const ext = dot >= 0 ? base.slice(dot + 1).toLowerCase() : base.toLowerCase();
+  return COMPRESSIBLE_EXT.has(ext);
+}
 
 const CRC_TABLE = (() => {
   const t = new Uint32Array(256);
@@ -41,13 +66,13 @@ function crc32Update(state: number, buf: Uint8Array): number {
 /** DOS 时间戳：固定为 1980-01-01 00:00（打包时间不影响解压） */
 const DOS_DATE = 0x0021;
 
-function makeLocalHeader(name: Uint8Array): Uint8Array {
+function makeLocalHeader(name: Uint8Array, method: number): Uint8Array {
   const h = new Uint8Array(30 + name.length);
   const v = new DataView(h.buffer);
   v.setUint32(0, 0x04034b50, true); // 本地文件头签名
   v.setUint16(4, 20, true);         // 解压所需版本
   v.setUint16(6, 0x0808, true);     // bit3=数据描述符, bit11=UTF-8 文件名
-  v.setUint16(8, 0, true);          // 压缩方法 0=store
+  v.setUint16(8, method, true);     // 压缩方法 0=store / 8=deflate
   v.setUint16(10, 0, true);         // 时间
   v.setUint16(12, DOS_DATE, true);  // 日期
   v.setUint32(14, 0, true);         // crc（稍后由数据描述符给出）
@@ -59,29 +84,36 @@ function makeLocalHeader(name: Uint8Array): Uint8Array {
   return h;
 }
 
-function makeDataDescriptor(crc: number, size: number): Uint8Array {
+function makeDataDescriptor(crc: number, compSize: number, uncompSize: number): Uint8Array {
   const h = new Uint8Array(16);
   const v = new DataView(h.buffer);
   v.setUint32(0, 0x08074b50, true); // 描述符签名
   v.setUint32(4, crc, true);
-  v.setUint32(8, size, true);
-  v.setUint32(12, size, true);
+  v.setUint32(8, compSize, true);
+  v.setUint32(12, uncompSize, true);
   return h;
 }
 
-function makeCentralHeader(name: Uint8Array, crc: number, size: number, localOffset: number): Uint8Array {
+function makeCentralHeader(
+  name: Uint8Array,
+  method: number,
+  crc: number,
+  compSize: number,
+  uncompSize: number,
+  localOffset: number
+): Uint8Array {
   const h = new Uint8Array(46 + name.length);
   const v = new DataView(h.buffer);
   v.setUint32(0, 0x02014b50, true); // 中央目录签名
   v.setUint16(4, 20, true);         // 创建版本
   v.setUint16(6, 20, true);         // 解压所需版本
   v.setUint16(8, 0x0808, true);
-  v.setUint16(10, 0, true);         // store
+  v.setUint16(10, method, true);    // 压缩方法
   v.setUint16(12, 0, true);
   v.setUint16(14, DOS_DATE, true);
   v.setUint32(16, crc, true);
-  v.setUint32(20, size, true);
-  v.setUint32(24, size, true);
+  v.setUint32(20, compSize, true);
+  v.setUint32(24, uncompSize, true);
   v.setUint16(28, name.length, true);
   v.setUint16(30, 0, true);         // extra
   v.setUint16(32, 0, true);         // comment
@@ -134,29 +166,53 @@ export function createZipStream(
 
       const nameBytes = encoder.encode(e.name);
       const localOffset = offset;
-      const head = makeLocalHeader(nameBytes);
+      const method = shouldCompress(e.name, e.size) ? 8 : 0;
+      const head = makeLocalHeader(nameBytes, method);
       offset += head.length;
       yield head;
 
       let crc = 0xffffffff;
-      let written = 0;
-      const reader = body.getReader();
-      for (;;) {
-        const { value, done } = await reader.read();
-        if (done) break;
-        if (!value || !value.length) continue;
-        crc = crc32Update(crc, value);
-        written += value.length;
-        offset += value.length;
-        yield value;
+      let uncomp = 0;
+      let comp = 0;
+
+      if (method === 8) {
+        // 边读边算 CRC（对原始数据）再喂给 deflate-raw
+        const meter = new TransformStream<Uint8Array, Uint8Array>({
+          transform(chunk, controller) {
+            crc = crc32Update(crc, chunk);
+            uncomp += chunk.byteLength;
+            controller.enqueue(chunk);
+          },
+        });
+        const reader = body.pipeThrough(meter).pipeThrough(new CompressionStream("deflate-raw")).getReader();
+        for (;;) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          if (!value || !value.length) continue;
+          comp += value.byteLength;
+          offset += value.byteLength;
+          yield value;
+        }
+      } else {
+        const reader = body.getReader();
+        for (;;) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          if (!value || !value.length) continue;
+          crc = crc32Update(crc, value);
+          uncomp += value.byteLength;
+          offset += value.byteLength;
+          yield value;
+        }
+        comp = uncomp;
       }
 
       const finalCrc = (crc ^ 0xffffffff) >>> 0;
-      const dd = makeDataDescriptor(finalCrc, written);
+      const dd = makeDataDescriptor(finalCrc, comp, uncomp);
       offset += dd.length;
       yield dd;
 
-      const chead = makeCentralHeader(nameBytes, finalCrc, written, localOffset);
+      const chead = makeCentralHeader(nameBytes, method, finalCrc, comp, uncomp, localOffset);
       central.push(chead);
       cdSize += chead.length;
       count++;

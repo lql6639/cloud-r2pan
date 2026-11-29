@@ -748,6 +748,9 @@ const I18N = {
     confirmCleanupT: '清理失效分享', confirmCleanupD: '将删除所有已过期、已撤销、已达下载上限的分享链接。',
     cleanedN: '已清理 {n} 条失效分享', shareRevoked: '分享已撤销',
     orphanFolderHint: '另有 {n} 个文件（{s}）在目录中且已无引用，为避免误删未自动清理；确认不需要可到「文件」页删掉对应文件夹',
+    gcFolderT: '回收目录中的无引用文件',
+    gcFolderD: '将删除 {n} 个文件（共 {s}）：它们位于目录中，但没有任何分享或直链引用。此操作不可恢复。',
+    gcFolderDone: '已回收 {n} 个无引用文件',
     // 直链弹窗     // 直链弹窗 shareRevoked: '分享已撤销', 列表 列表
     directCreated: '直链已创建 ✨', directCreatedSub: '复制下面的链接直接下载',
     directUrlLabel: '直链（/d/xxx）',
@@ -1225,6 +1228,9 @@ const I18N = {
     confirmCleanupT: 'Clean up expired shares', confirmCleanupD: 'This will delete all expired, revoked and maxed-out share links.',
     cleanedN: 'Cleaned up {n} expired shares', shareRevoked: 'Share revoked',
     orphanFolderHint: '{n} files ({s}) inside folders are no longer referenced and were kept to avoid accidental deletion; remove the folder manually if intended',
+    gcFolderT: 'Reclaim unreferenced files in folders',
+    gcFolderD: 'This deletes {n} files ({s}) that live inside folders but are not referenced by any share or direct link. It cannot be undone.',
+    gcFolderDone: 'Reclaimed {n} unreferenced files',
     // Direct links
     directCreated: 'Direct link created ✨', directCreatedSub: 'Copy the link below and share it',
     directUrlLabel: 'Direct link (/d/xxx)',
@@ -3456,8 +3462,14 @@ async function loadShares(){
     if(!(await confirmDialog(t('confirmCleanupT'), t('confirmCleanupD'), false))) return;
     const r = await api('/api/admin/shares/cleanup', { method:'POST' });
     toast(t('cleanedN', {n: r.deleted}));
-    if(r.orphan_folder_files > 0)
+    if(r.orphan_folder_files > 0){
       toast(t('orphanFolderHint', { n: r.orphan_folder_files, s: fmtSize(r.orphan_folder_bytes) }));
+      // 二次确认后才真正回收目录里的无引用文件
+      if(await confirmDialog(t('gcFolderT'), t('gcFolderD', { n: r.orphan_folder_files, s: fmtSize(r.orphan_folder_bytes) }))){
+        const r2 = await api('/api/admin/shares/cleanup', { method:'POST', body: JSON.stringify({ include_folders: true }) });
+        toast(t('gcFolderDone', { n: r2.deleted_orphan_folder_files || 0 }));
+      }
+    }
     loadShares();
   };
   $$('[data-rv]').forEach(b => b.onclick = async () => {

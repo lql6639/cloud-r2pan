@@ -1113,6 +1113,7 @@ export async function handleAdminApi(
 
   // ── 清理失效分享（过期 / 已撤销 / 达上限） + 孤儿 files + 孤儿 R2 对象 ──
   if (path === "/api/admin/shares/cleanup" && method === "POST") {
+    const body = await readJson<{ include_folders?: boolean }>(req).catch(() => ({} as { include_folders?: boolean }));
     const now = Date.now();
     // 1. 删除失效 shares
     const deleted = await env.db.prepare(
@@ -1166,31 +1167,56 @@ export async function handleAdminApi(
       );
     }
 
-    // 5. 目录内文件不参与自动清理（避免误删「刚上传还没建分享」的项目），
-    //    但把这类「孤立目录内容」的规模统计出来，由管理员自己决定是否手动删目录
+    // 5. 「目录内、且没有任何分享/直链引用」的文件
+    //    默认只统计不删（避免误删刚上传还没建分享的项目）；带 include_folders=true 才真正回收
+    const FOLDER_ORPHAN_PRED = `instr(f.name, '/') > 0
+       AND NOT EXISTS (SELECT 1 FROM shares s WHERE s.file_id = f.id)
+       AND NOT EXISTS (
+         SELECT 1 FROM shares s2
+          WHERE s2.folder_path IS NOT NULL
+            AND substr(f.name, 1, length(s2.folder_path) + 1) = s2.folder_path || '/')
+       AND NOT EXISTS (
+         SELECT 1 FROM direct_links dl
+          WHERE dl.folder_path IS NOT NULL
+            AND substr(f.name, 1, length(dl.folder_path) + 1) = dl.folder_path || '/')`;
+
     const folderOrphan = await env.db
-      .prepare(
-        `SELECT COUNT(*) AS n, COALESCE(SUM(f.size), 0) AS bytes FROM files f
-         WHERE instr(f.name, '/') > 0
-           AND NOT EXISTS (SELECT 1 FROM shares s WHERE s.file_id = f.id)
-           AND NOT EXISTS (
-             SELECT 1 FROM shares s2
-              WHERE s2.folder_path IS NOT NULL
-                AND substr(f.name, 1, length(s2.folder_path) + 1) = s2.folder_path || '/')
-           AND NOT EXISTS (
-             SELECT 1 FROM direct_links dl
-              WHERE dl.folder_path IS NOT NULL
-                AND substr(f.name, 1, length(dl.folder_path) + 1) = dl.folder_path || '/')`
-      )
+      .prepare(`SELECT COUNT(*) AS n, COALESCE(SUM(f.size), 0) AS bytes FROM files f WHERE ${FOLDER_ORPHAN_PRED}`)
       .first<{ n: number; bytes: number }>();
+
+    let folderDeleted = 0;
+    if (body.include_folders) {
+      const rows = await env.db
+        .prepare(`SELECT f.id, f.key FROM files f WHERE ${FOLDER_ORPHAN_PRED}`)
+        .all<{ id: string; key: string }>();
+      const list = rows.results ?? [];
+      for (let i = 0; i < list.length; i += 30) {
+        const chunk = list.slice(i, i + 30);
+        const ph = chunk.map((_, k) => `?${k + 1}`).join(", ");
+        await env.db.batch([
+          env.db.prepare(`DELETE FROM download_logs WHERE file_id IN (${ph})`).bind(...chunk.map((c) => c.id)),
+          env.db.prepare(`DELETE FROM files WHERE id IN (${ph})`).bind(...chunk.map((c) => c.id)),
+        ]);
+      }
+      if (list.length) {
+        ctx.waitUntil(
+          (async () => {
+            const st = await storage(env);
+            for (const r of list) await st.delete(r.key).catch(() => {});
+          })()
+        );
+      }
+      folderDeleted = list.length;
+    }
 
     return json({
       ok: true,
       deleted_shares: deleted.meta.changes ?? 0,
       deleted_orphan_files: orphanIds.length,
-      // 仅提示，不删除
+      // 未指定 include_folders 时仅提示，不删除
       orphan_folder_files: folderOrphan?.n ?? 0,
       orphan_folder_bytes: folderOrphan?.bytes ?? 0,
+      deleted_orphan_folder_files: folderDeleted,
     });
   }
 
