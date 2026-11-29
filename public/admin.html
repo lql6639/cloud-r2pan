@@ -443,6 +443,8 @@ body {
 .btn.danger:active { background: var(--btn-danger-bg-active); }
 .btn.sm { padding: 7px 12px; font-size: 12.5px; border-radius: 11px; box-shadow: none; }
 .btn.sm:hover { box-shadow: var(--shadow-btn-plain-hover); }
+/* 琥珀色次级操作（创建直链、打包下载）—— 两者保持完全一致的观感 */
+.btn.sm.amber { background: rgba(250,204,21,0.15); border-color: rgba(250,204,21,0.35); color: #fde68a; }
 .btn[disabled] { opacity: .4; pointer-events: none; }
 
 /* ── 上传区 ───────────────────────────── */
@@ -2715,7 +2717,7 @@ function renderTreeRows(files){
           <td class="num">${st.updated ? fmtTime(st.updated) : '—'}</td>
           <td><div class="actions-cell">
             <button class="btn sm primary" data-fshare="${esc(d.path)}">${esc(t('createShare'))}</button>
-            <button class="btn sm" data-fzip="${esc(d.path)}" style="background:rgba(52,211,153,0.15);border-color:rgba(52,211,153,0.35);color:#6ee7b7">${esc(t('downloadZip'))}</button>
+            <button class="btn sm amber" data-fzip="${esc(d.path)}">${esc(t('downloadZip'))}</button>
             <button class="btn sm danger" data-fdel="${esc(d.path)}" data-n="${st.count}">${esc(t('del'))}</button>
           </div></td>
         </tr>`);
@@ -2732,7 +2734,7 @@ function renderTreeRows(files){
           <td class="num">${fmtTime(f.uploaded_at)}</td>
           <td><div class="actions-cell">
             <button class="btn sm primary" data-share="${f.id}">${esc(t('createShare'))}</button>
-            <button class="btn sm" data-direct="${f.id}" style="background:rgba(250,204,21,0.15);border-color:rgba(250,204,21,0.35);color:#fde68a">${esc(t('createDirect'))}</button>
+            <button class="btn sm amber" data-direct="${f.id}">${esc(t('createDirect'))}</button>
             <button class="btn sm danger" data-del="${f.id}" data-name="${esc(f.name)}">${esc(t('del'))}</button>
           </div></td>
         </tr>`);
