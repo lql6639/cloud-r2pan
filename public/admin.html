@@ -484,7 +484,7 @@ body {
 
 /* ── 表单 ─────────────────────────────── */
 .field { margin-bottom: 14px; }
-.field label { display: block; font-size: 13px; font-weight: 600; color: var(--text-2); margin-bottom: 7px; }
+.field label:not(.switch-row) { display: block; font-size: 13px; font-weight: 600; color: var(--text-2); margin-bottom: 7px; }
 .field input, .field select {
   width: 100%; padding: 12px 14px; border-radius: 14px; font-size: 15px; font-family: inherit;
   color: var(--text); background: var(--sf-input); border: 1px solid var(--stroke-strong); outline: none;
@@ -534,7 +534,7 @@ body {
 .group .row input[type=text] { width: 170px; text-align: left; }
 
 /* iOS 开关 */
-.switch { position: relative; width: 50px; height: 30px; flex: none; cursor: pointer; }
+.switch { position: relative; display: inline-block; width: 50px; height: 30px; flex: none; cursor: pointer; }
 .switch input { opacity: 0; width: 0; height: 0; }
 .switch .track { position: absolute; inset: 0; border-radius: 16px; background: var(--track-bg); transition: background .25s; }
 .switch .thumb { position: absolute; top: 2px; left: 2px; width: 26px; height: 26px; border-radius: 50%;
