@@ -743,6 +743,14 @@ const I18N = {
     preview: '预览分享页',
     // 分享列表
     sharesTitle: '分享链接', cleanup: '清理失效分享',
+    inMarket: '市场中', publishMarket: '🛒 上架', unpublishMarket: '下架',
+    marketPublished: '已上架到下载市场', marketUnpublished: '已从市场下架',
+    marketModalTitle: '上架到下载市场', marketModalSub: '上架后所有人可在「下载市场」看到并下载该分享',
+    marketTitleLabel: '市场标题', marketTitlePh: '买家看到的标题',
+    marketDescLabel: '简介', marketDescPh: '一句话说明这个资源（可留空）',
+    marketRulesHint: '注意：带密码、已过期、已达次数上限或被撤销的分享不会出现在市场；文件夹分享上架后展示为目录，访客可整包下载。',
+    publishMarketOpt: '同时上架到下载市场',
+    publishMarketHint: '不勾选则只有拿到链接的人能下载，市场里不展示',
     stActive: '有效', stExpired: '已过期', stRevoked: '已撤销', stMaxed: '已满额',
     revoke: '撤销', noShares: '还没有分享链接，去「文件」页创建一个',
     confirmCleanupT: '清理失效分享', confirmCleanupD: '将删除所有已过期、已撤销、已达下载上限的分享链接。',
@@ -1223,6 +1231,14 @@ const I18N = {
     preview: 'Preview',
     // 分享列表
     sharesTitle: 'Share Links', cleanup: 'Clean up expired',
+    inMarket: 'In market', publishMarket: '🛒 Publish', unpublishMarket: 'Unpublish',
+    marketPublished: 'Published to market', marketUnpublished: 'Removed from market',
+    marketModalTitle: 'Publish to market', marketModalSub: 'Once published, anyone can find and download it in the Market',
+    marketTitleLabel: 'Title', marketTitlePh: 'Title shown in the market',
+    marketDescLabel: 'Description', marketDescPh: 'One line about this resource (optional)',
+    marketRulesHint: 'Note: password-protected, expired, exhausted or revoked shares never show up in the market. Folder shares appear as a directory and can be downloaded as a zip.',
+    publishMarketOpt: 'Also publish to the market',
+    publishMarketHint: 'Unchecked: only people with the link can download',
     stActive: 'Active', stExpired: 'Expired', stRevoked: 'Revoked', stMaxed: 'Maxed out',
     revoke: 'Revoke', noShares: 'No share links yet — create one in Files',
     confirmCleanupT: 'Clean up expired shares', confirmCleanupD: 'This will delete all expired, revoked and maxed-out share links.',
@@ -3156,21 +3172,42 @@ function openShareModal(fileId, folderPath){
       <input type="number" id="sh-max" min="0" placeholder="${esc(t('unlimitedPlaceholder'))}">
       <div class="tip">${esc(t('maxTip'))}</div>
     </div>
+    <div class="field">
+      <label style="display:flex;align-items:center;gap:8px;cursor:pointer">
+        <input type="checkbox" id="sh-market" style="width:16px;height:16px">
+        <span>${esc(t('publishMarketOpt'))}</span>
+      </label>
+      <div class="tip">${esc(t('publishMarketHint'))}</div>
+    </div>
+    <div id="sh-market-fields" style="display:none">
+      <div class="field">
+        <label>${esc(t('marketTitleLabel'))}</label>
+        <input type="text" id="sh-mtitle" placeholder="${esc(t('marketTitlePh'))}" maxlength="80">
+      </div>
+      <div class="field">
+        <label>${esc(t('marketDescLabel'))}</label>
+        <input type="text" id="sh-mdesc" placeholder="${esc(t('marketDescPh'))}" maxlength="200">
+      </div>
+    </div>
     <div class="actions">
       <button class="btn" data-x>${esc(t('cancel'))}</button>
       <button class="btn primary" id="sh-create">${esc(t('generate'))}</button>
     </div>`);
   $('[data-x]').onclick = closeModal;
+  $('#sh-market').onchange = e => { $('#sh-market-fields').style.display = e.target.checked ? '' : 'none'; };
   $('#sh-create').onclick = async () => {
     const exp = Number($('#sh-exp').value) || null;
     const max = Number($('#sh-max').value) || null;
     const password = $('#sh-pwd').value.trim() || null;
     const download_name = $('#sh-dlname').value.trim() || null;
     try{
+      const is_market = !!$('#sh-market').checked;
+      const market_title = $('#sh-mtitle').value.trim() || null;
+      const market_desc = $('#sh-mdesc').value.trim() || null;
       const r = await api('/api/admin/shares', { method:'POST', body: JSON.stringify(
         isFolder
-          ? { folder_path: folderPath, expires_hours: exp, max_downloads: max, password, download_name }
-          : { file_id: fileId, expires_hours: exp, max_downloads: max, password, download_name }
+          ? { folder_path: folderPath, expires_hours: exp, max_downloads: max, password, download_name, is_market, market_title, market_desc }
+          : { file_id: fileId, expires_hours: exp, max_downloads: max, password, download_name, is_market, market_title, market_desc }
       ) });
       const url = location.origin + r.url;
       openModal(`
@@ -3266,6 +3303,38 @@ function openDirectModal(fileId, folderPath){
       document.querySelectorAll('[data-copy]').forEach(b => b.onclick = () => copyText(b.dataset.copy));
       $('[data-x]').onclick = closeModal;
       $('#dl-open').onclick = () => window.open(r.url, '_blank');
+    }catch(e){ toast(e.message, 'err'); }
+  };
+}
+
+/* ── 上架到下载市场（标题/描述） ── */
+function openMarketModal(shareId, name){
+  const plainName = String(name || '').replace(/\/$/, '');
+  openModal(`
+    <h3>${esc(t('marketModalTitle'))}</h3>
+    <div class="sub">${esc(t('marketModalSub'))}</div>
+    <div class="field">
+      <label>${esc(t('marketTitleLabel'))}</label>
+      <input type="text" id="mk-title" value="${esc(plainName)}" maxlength="80">
+    </div>
+    <div class="field">
+      <label>${esc(t('marketDescLabel'))}</label>
+      <input type="text" id="mk-desc" placeholder="${esc(t('marketDescPh'))}" maxlength="200">
+    </div>
+    <div class="tip" style="font-size:12px;color:var(--text-3);line-height:1.6">${esc(t('marketRulesHint'))}</div>
+    <div class="actions">
+      <button class="btn" data-x>${esc(t('cancel'))}</button>
+      <button class="btn primary" id="mk-save">${esc(t('save'))}</button>
+    </div>`);
+  $('[data-x]').onclick = closeModal;
+  $('#mk-save').onclick = async () => {
+    const market_title = $('#mk-title').value.trim() || null;
+    const market_desc = $('#mk-desc').value.trim() || null;
+    try{
+      await api(`/api/admin/shares/${shareId}/market`, { method:'PUT', body: JSON.stringify({ is_market: true, market_title, market_desc }) });
+      closeModal();
+      toast(t('marketPublished'));
+      loadShares();
     }catch(e){ toast(e.message, 'err'); }
   };
 }
@@ -3438,7 +3507,7 @@ async function loadShares(){
         <button class="btn sm" id="cleanup-shares">${esc(t('cleanup'))}</button></div>
       ${shares.length ? `
       <div style="overflow-x:auto"><table class="tbl">
-        <thead><tr><th>${esc(t('colFile'))}</th><th>${esc(t('colLink'))}</th><th>${esc(t('passwordCol'))}</th><th>${esc(t('colDownloads'))} / ${esc(t('colExpires'))}</th><th>${esc(t('colCreated'))}</th><th>${esc(t('colExpires'))}</th><th>${esc(t('colStatus'))}</th><th style="width:130px">${esc(t('colActions'))}</th></tr></thead>
+        <thead><tr><th>${esc(t('colFile'))}</th><th>${esc(t('colLink'))}</th><th>${esc(t('passwordCol'))}</th><th>${esc(t('colDownloads'))} / ${esc(t('colExpires'))}</th><th>${esc(t('colCreated'))}</th><th>${esc(t('colExpires'))}</th><th>${esc(t('colStatus'))}</th><th style="width:230px">${esc(t('colActions'))}</th></tr></thead>
         <tbody>${shares.map(s => {
           const pw = s.has_password ? (s.password_plain || '') : null;
           return `
@@ -3451,8 +3520,10 @@ async function loadShares(){
             <td class="num">${s.download_count} / ${s.max_downloads ?? '∞'}</td>
             <td class="num">${fmtTime(s.created_at)}</td>
             <td class="num">${s.expires_at ? fmtTime(s.expires_at) : esc(t('forever'))}</td>
-            <td><span class="tag ${s.status}"><i></i>${esc(t(STATUS_KEY[s.status]))}</span></td>
-            <td><button class="btn sm" data-qr="/s/${s.id}">QR</button> <button class="btn sm danger" data-rv="${s.id}">${esc(t('revoke'))}</button></td>
+            <td><span class="tag ${s.status}"><i></i>${esc(t(STATUS_KEY[s.status]))}</span>${s.is_market ? `<span class="tag active" style="margin-left:6px"><i></i>${esc(t('inMarket'))}</span>` : ''}</td>
+            <td><button class="btn sm" data-qr="/s/${s.id}">QR</button>
+              <button class="btn sm" data-mk="${s.id}" data-on="${s.is_market ? 1 : 0}" data-name="${esc(s.file_name)}">${s.is_market ? esc(t('unpublishMarket')) : esc(t('publishMarket'))}</button>
+              <button class="btn sm danger" data-rv="${s.id}">${esc(t('revoke'))}</button></td>
           </tr>`;
         }).join('')}
         </tbody>
@@ -3472,6 +3543,15 @@ async function loadShares(){
     }
     loadShares();
   };
+  $$('[data-mk]').forEach(b => b.onclick = async () => {
+    const id = b.dataset.mk, inMarket = b.dataset.on === '1';
+    if(inMarket){
+      await api(`/api/admin/shares/${id}/market`, { method:'PUT', body: JSON.stringify({ is_market: false }) });
+      toast(t('marketUnpublished'));
+      return loadShares();
+    }
+    openMarketModal(id, b.dataset.name);
+  });
   $$('[data-rv]').forEach(b => b.onclick = async () => {
     if(!(await confirmDialog(t('confirmRevokeT'), t('confirmRevokeD')))) return;
     await api(`/api/admin/shares/${b.dataset.rv}`, { method:'DELETE' });

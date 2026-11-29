@@ -1257,9 +1257,9 @@ export async function handleAdminApi(
     const q = url.searchParams.get("q")?.trim();
     const filterOnly = url.searchParams.get("only") === "market" ? " AND s.is_market = 1" : "";
     const where = q
-      ? ` AND (f.name LIKE ?1 OR COALESCE(s.market_title, '') LIKE ?1 OR COALESCE(s.market_desc, '') LIKE ?1)`
+      ? ` AND (COALESCE(f.name, s.folder_path) LIKE ?1 OR COALESCE(s.market_title, '') LIKE ?1 OR COALESCE(s.market_desc, '') LIKE ?1)`
       : "";
-    const base = `FROM shares s JOIN files f ON f.id = s.file_id WHERE s.revoked = 0${filterOnly}${where}`;
+    const base = `FROM shares s LEFT JOIN files f ON f.id = s.file_id WHERE s.revoked = 0${filterOnly}${where}`;
     const countRow: any = await env.db.prepare(`SELECT COUNT(*) AS c ${base}`).bind(...(q ? [`%${q}%`] : [])).first();
     const total = countRow?.c ?? 0;
     const { results }: any = await env.db.prepare(
