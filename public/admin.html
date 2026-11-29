@@ -2688,7 +2688,7 @@ function renderTreeRows(files){
       const open = _openFolders.has(d.path);
       rows.push(`
         <tr>
-          <td><span class="ficon" style="color:#f5b942">文件夹</span></td>
+          <td><span class="ficon" style="color:#f5b942;font-size:19px">&#128193;</span></td>
           <td class="name-cell" title="${esc(d.path)}">
             ${indent(depth)}<button class="btn-tiny" data-toggle="${esc(d.path)}" aria-label="toggle">${open ? '▾' : '▸'}</button>
             <b>${esc(d.name)}/</b>
