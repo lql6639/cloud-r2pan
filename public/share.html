@@ -59,31 +59,6 @@ h1 { font-size: 21px; font-weight: 700; letter-spacing: -.02em; word-break: brea
 .stat .v { font-size: 20px; font-weight: 700; letter-spacing: -.02em; font-variant-numeric: tabular-nums; }
 .stat .k { margin-top: 3px; font-size: 12px; color: rgba(255,255,255,.6); }
 
-/* ── 文件夹分享：文件清单 ── */
-.folder-box {
-  margin-top: 18px; border-radius: 18px; overflow: hidden;
-  background: rgba(255,255,255,.06); border: 1px solid rgba(255,255,255,.12); text-align: left;
-}
-.folder-head {
-  padding: 11px 14px; font-size: 12.5px; color: rgba(255,255,255,.65);
-  border-bottom: 1px solid rgba(255,255,255,.1);
-}
-.folder-list { max-height: 42vh; overflow-y: auto; }
-.folder-item {
-  display: flex; align-items: center; gap: 9px; padding: 9px 14px;
-  font-size: 13px; color: rgba(255,255,255,.88);
-  border-bottom: 1px solid rgba(255,255,255,.05);
-}
-.folder-item:last-child { border-bottom: none; }
-.folder-item .fi-ic { flex: none; opacity: .8; }
-.folder-item .fi-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.folder-item .fi-size { flex: none; font-size: 12px; color: rgba(255,255,255,.55); font-variant-numeric: tabular-nums; }
-.folder-item .fi-dl {
-  flex: none; width: 26px; height: 26px; border-radius: 9px; cursor: pointer;
-  border: 1px solid rgba(255,255,255,.18); background: rgba(255,255,255,.1);
-  color: #fff; font-size: 12px; line-height: 1;
-}
-.folder-item .fi-dl:hover { background: rgba(255,255,255,.2); }
 
 .btn {
   display: flex; align-items: center; justify-content: center; gap: 8px;
@@ -339,7 +314,6 @@ const I18N = {
     downloads: '下载次数', limit: '次数上限', size: '文件大小',
     download: '下载文件',
     downloadAll: '下载全部（zip）',
-    folderFiles: '文件夹内容',
     folderFileCount: '{n} 个文件',
     folderOnlyTitle: '文件夹分享',
     protected: '🔒 该分享受密码保护',
@@ -422,7 +396,6 @@ const I18N = {
     downloads: 'Downloads', limit: 'Limit', size: 'File Size',
     download: 'Download',
     downloadAll: 'Download all (zip)',
-    folderFiles: 'Files',
     folderFileCount: '{n} files',
     folderOnlyTitle: 'Folder share',
     protected: '🔒 This share is password-protected',
@@ -650,7 +623,6 @@ function renderError(title,msg){
 function render(d, siteName, oauthErr, oauthProviders){
   const ext = extOf(d.name);
   const isFolder = d.kind === 'folder';
-  const folderFiles = Array.isArray(d.files) ? d.files : [];
   const gone = {
     gone:[t('goneTitle'), t('goneMsg')],
     expired:[t('expiredTitle'), t('expiredMsg')],
@@ -724,30 +696,11 @@ function render(d, siteName, oauthErr, oauthProviders){
       ${esc(t('showQr'))}
     </button>`;
 
-  // ── 文件夹分享：文件清单（密码保护时不展示，避免未授权就看到目录结构）──
-  const folderListBlock = (isFolder && !d.needs_password && folderFiles.length) ? `
-    <div class="folder-box">
-      <div class="folder-head">${esc(t('folderFiles'))} · ${esc(t('folderFileCount', { n: folderFiles.length }))}</div>
-      <div class="folder-list">
-        ${folderFiles.map((f, i) => {
-          const parts = String(f.path || '').split('/');
-          const leaf = parts.pop();
-          const depth = parts.length;
-          return `<div class="folder-item" style="padding-left:${12 + depth * 16}px">
-            <span class="fi-ic">📄</span>
-            <span class="fi-name" title="${esc(f.path)}">${esc(leaf)}</span>
-            <span class="fi-size">${fmtSize(f.size)}</span>
-            <button class="fi-dl" data-file="${esc(f.id)}" title="${esc(t('download'))}">⬇</button>
-          </div>`;
-        }).join('')}
-      </div>
-    </div>` : '';
-
   $('#app').innerHTML = `
     <div class="file-icon"><span class="ext" style="color:${isFolder ? '#f5b942' : extColor(d.name)}">${isFolder ? '📁' : esc((ext||'FILE').toUpperCase())}</span></div>
     <h1>${esc(d.name)}${isFolder ? '/' : ''}</h1>
     <div class="meta">
-      <span>${isFolder ? esc(t('folderFileCount', { n: folderFiles.length })) + ' · ' : ''}${fmtSize(d.size)}</span>
+      <span>${isFolder ? esc(t('folderFileCount', { n: (d.files || []).length })) + ' · ' : ''}${fmtSize(d.size)}</span>
       ${d.expires_at?`<span class="dot"></span><span>${esc(t('shared',{d:fmtTime(d.created_at)}))}</span><span class="dot"></span><span>${esc(t('expires',{d:fmtTime(d.expires_at)}))}</span>`
         :`<span class="dot"></span><span>${esc(t('shared',{d:fmtTime(d.created_at)}))}</span>`}
     </div>
@@ -760,7 +713,6 @@ function render(d, siteName, oauthErr, oauthProviders){
     ${oauthLoginBlock}
     ${oauthAuthedBlock}
     ${d.quota_exceeded?`<div class="warn">${esc(t('quotaWarn'))}</div>`:''}
-    ${folderListBlock}
 
     ${needTsNow && !d.quota_exceeded ? `
       <div class="ts-blocked-title">${esc(t('turnstileBlocked'))}</div>
@@ -831,18 +783,6 @@ function render(d, siteName, oauthErr, oauthProviders){
       triggerDownload(d, ts, tsEnabled, tsOnDownload);
     };
   }
-
-  // 文件夹分享：单个文件下载（走同一套门禁，只多带一个 f 参数）
-  document.querySelectorAll('.fi-dl').forEach(btn => {
-    btn.onclick = () => {
-      if(oauthEnabled && !oauthAuthed){
-        const firstStart = oauthProviders[0]?.start_url;
-        if (firstStart) location.href = firstStart + '&redirect=' + encodeURIComponent(location.pathname);
-        return;
-      }
-      triggerDownload(d, ts, tsEnabled, tsOnDownload, btn.dataset.file);
-    };
-  });
 
   if(d.needs_password && $('#pw')) wireUnlock(d, ts, tsEnabled, tsOnDownload, oauthEnabled, oauthAuthed, oauthProviders);
 
