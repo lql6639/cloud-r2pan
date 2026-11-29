@@ -647,7 +647,7 @@ async function streamFile(
   headers.set("etag", obj.etag);
   headers.set("accept-ranges", "bytes");
   headers.set("cache-control", "no-store");
-  const displayName = row.download_name || row.name;
+  const displayName = (row.download_name || row.name).split("/").pop() || "download";
   headers.set("content-disposition", `attachment; filename*=UTF-8''${encodeURIComponent(displayName)}`);
   const { addSecurityHeaders } = await import("./pages");
   addSecurityHeaders(headers, { isDownload: true });
@@ -944,7 +944,7 @@ export async function handlePreviewRaw(
 
   const headers = new Headers();
   headers.set("content-type", row.mime || obj.contentType || "application/octet-stream");
-  const displayName = row.download_name || row.name;
+  const displayName = (row.download_name || row.name).split("/").pop() || "download";
   headers.set("content-disposition", `inline; filename*=UTF-8''${encodeURIComponent(displayName)}`);
   headers.set("etag", obj.etag);
   headers.set("accept-ranges", "bytes");

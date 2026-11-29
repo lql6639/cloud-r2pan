@@ -455,6 +455,10 @@ body {
 .dropzone .icon { font-size: 34px; margin-bottom: 10px; }
 .dropzone .t { font-size: 15px; font-weight: 650; }
 .dropzone .d { margin-top: 6px; font-size: 12.5px; color: var(--text-3); }
+.dropzone .dz-actions { margin-top: 14px; display: flex; gap: 10px; justify-content: center; flex-wrap: wrap; }
+.dropzone .dz-actions .btn { position: relative; z-index: 1; }
+.upload-item .name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.upload-item.done .prog i { background: linear-gradient(90deg,#34d399,#10b981); }
 .upload-item { display: flex; align-items: center; gap: 12px; padding: 12px 16px; margin-top: 10px;
   border-radius: 16px; background: var(--sf); border: 1px solid var(--stroke); font-size: 13.5px; }
 .upload-item .prog { flex: 1; height: 6px; border-radius: 3px; background: var(--bar-bg); overflow: hidden; }
@@ -678,9 +682,14 @@ const I18N = {
     colUploaded: '上传时间', colActions: '操作', colLink: '链接', colCreated: '创建时间',
     colExpires: '有效期', colStatus: '状态', colReason: '原因', colBannedAt: '封禁时间', colUntil: '到期',
     // 文件
-    dropTitle: '拖拽文件到此处，或点击上传',
-    dropDesc: '单文件最大 100 MB（Workers 请求限制）· 直传对象存储',
-    dropDescBig: '≤100 MB 直传 · 更大文件自动分片上传（可在设置中关闭）',
+    dropTitle: '拖拽文件或文件夹到此处，或点击上传',
+    dropDesc: '单文件最大 100 MB（Workers 请求限制）· 支持整目录上传',
+    dropDescBig: '≤100 MB 直传 · 更大文件自动分片上传 · 支持整目录上传（可在设置中关闭）',
+    pickFiles: '选择文件', pickFolder: '选择文件夹',
+    folderEmpty: '文件夹是空的，没有可上传的文件',
+    folderDone: '已上传 {n} 个文件', folderFail: '{n} 个文件上传失败',
+    folderPartial: '上传完成 {ok} 个 · 失败 {bad} 个 · 跳过 {skip} 个',
+    nFiles: '{n} 个文件',
     allFiles: '全部文件', noFiles: '还没有文件，上传一个试试', createShare: '创建分享', createDirect: '创建直链', del: '删除',
     tooLarge: '「{name}」超过 100 MB 限制', uploadOk: '「{name}」上传成功', uploadFail: '「{name}」上传失败',
     uploadDone: '完成 ✅', uploadFailShort: '失败',
@@ -1135,9 +1144,14 @@ const I18N = {
     colUploaded: 'Uploaded', colActions: 'Actions', colLink: 'Link', colCreated: 'Created',
     colExpires: 'Expires', colStatus: 'Status', colReason: 'Reason', colBannedAt: 'Banned at', colUntil: 'Until',
     // 文件
-    dropTitle: 'Drop files here or click to upload',
-    dropDesc: 'Max 100 MB per file (Workers limit) · Stored directly in object storage',
-    dropDescBig: '≤100 MB direct upload · Larger files are auto-chunked (can be disabled in Settings)',
+    dropTitle: 'Drop files or folders here, or click to upload',
+    dropDesc: 'Max 100 MB per file (Workers limit) · Whole folders supported',
+    dropDescBig: '≤100 MB direct upload · Larger files auto-chunked · Whole folders supported (toggle in Settings)',
+    pickFiles: 'Choose files', pickFolder: 'Choose folder',
+    folderEmpty: 'The folder is empty — nothing to upload',
+    folderDone: '{n} files uploaded', folderFail: '{n} files failed',
+    folderPartial: 'Uploaded {ok} · Failed {bad} · Skipped {skip}',
+    nFiles: '{n} files',
     allFiles: 'All Files', noFiles: 'No files yet — upload one to get started', createShare: 'Share', createDirect: 'Direct', del: 'Delete',
     tooLarge: '"{name}" exceeds the 100 MB limit', uploadOk: '"{name}" uploaded', uploadFail: '"{name}" upload failed',
     uploadDone: 'Done ✅', uploadFailShort: 'Failed',
@@ -2576,16 +2590,30 @@ async function loadTrendCharts(days){
 
 /* ═══════════ 文件 ═══════════ */
 async function loadFiles(){
-  const { files } = await api('/api/admin/files');
   $('#view').innerHTML = `
     <div class="dropzone" id="dropzone">
       <div class="icon">☁️</div>
       <div class="t">${esc(t('dropTitle'))}</div>
       <div class="d">${esc(chunkSupported() ? t('dropDescBig') : t('dropDesc'))}</div>
+      <div class="dz-actions">
+        <button type="button" class="btn sm primary" id="pick-files">📄 ${esc(t('pickFiles'))}</button>
+        <button type="button" class="btn sm" id="pick-folder">📁 ${esc(t('pickFolder'))}</button>
+      </div>
       <input type="file" id="file-input" multiple hidden>
+      <input type="file" id="folder-input" webkitdirectory directory multiple hidden>
     </div>
     <div id="upload-list"></div>
-    <div class="glass section">
+    <div class="glass section" id="files-table"></div>`;
+  bindDropzone();
+  await refreshFilesTable();
+}
+
+/* 只重绘文件表格，上传区与进度卡保持不动（否则上传中列表刷新会清空进度） */
+async function refreshFilesTable(){
+  const box = $('#files-table');
+  if(!box) return;
+  const { files } = await api('/api/admin/files');
+  box.innerHTML = `
       <div class="section-title"><h2>📁 ${esc(t('allFiles'))}（${files.length}）</h2></div>
       ${files.length ? `
       <div style="overflow-x:auto"><table class="tbl">
@@ -2605,15 +2633,7 @@ async function loadFiles(){
             </div></td>
           </tr>`).join('')}
         </tbody>
-      </table></div>` : `<div class="empty"><div class="icon">📭</div>${esc(t('noFiles'))}</div>`}
-    </div>`;
-
-  const dz = $('#dropzone'), fi = $('#file-input');
-  dz.onclick = () => fi.click();
-  dz.ondragover = e => { e.preventDefault(); dz.classList.add('over'); };
-  dz.ondragleave = () => dz.classList.remove('over');
-  dz.ondrop = e => { e.preventDefault(); dz.classList.remove('over'); uploadFiles([...e.dataTransfer.files]); };
-  fi.onchange = () => { uploadFiles([...fi.files]); fi.value = ''; };
+      </table></div>` : `<div class="empty"><div class="icon">📭</div>${esc(t('noFiles'))}</div>`}`;
 
   $$('[data-share]').forEach(b => b.onclick = () => openShareModal(b.dataset.share));
   $$('[data-direct]').forEach(b => b.onclick = () => openDirectModal(b.dataset.direct));
@@ -2621,8 +2641,77 @@ async function loadFiles(){
     if(!(await confirmDialog(t('deleteFileT'), t('deleteFileD', {name: b.dataset.name})))) return;
     await api(`/api/admin/files/${b.dataset.del}`, { method:'DELETE' });
     toast(t('fileDeleted'));
-    loadFiles();
+    refreshFilesTable();
   });
+}
+
+function bindDropzone(){
+  const dz = $('#dropzone'), fi = $('#file-input'), fdi = $('#folder-input');
+  if(!dz) return;
+  $('#pick-files').onclick = e => { e.stopPropagation(); fi.click(); };
+  $('#pick-folder').onclick = e => { e.stopPropagation(); fdi.click(); };
+  dz.onclick = () => fi.click();
+  dz.ondragover = e => { e.preventDefault(); dz.classList.add('over'); };
+  dz.ondragleave = () => dz.classList.remove('over');
+  dz.ondrop = async e => {
+    e.preventDefault(); dz.classList.remove('over');
+    const items = await filesFromDataTransfer(e.dataTransfer);
+    uploadEntries(items);
+  };
+  fi.onchange = () => { const list = [...fi.files].map(file => ({ file, path: '' })); fi.value = ''; uploadEntries(list); };
+  fdi.onchange = () => {
+    const list = [...fdi.files].map(file => ({ file, path: file.webkitRelativePath || '' }));
+    fdi.value = ''; uploadEntries(list);
+  };
+}
+
+/* ── 拖入文件夹：递归遍历目录（webkitGetAsEntry 只在事件回调同步阶段可取） ── */
+async function filesFromDataTransfer(dt){
+  const items = dt?.items ? [...dt.items] : [];
+  const roots = [];
+  for(const it of items){
+    if(it.kind !== 'file') continue;
+    const entry = typeof it.webkitGetAsEntry === 'function' ? it.webkitGetAsEntry() : null;
+    if(entry) roots.push(entry);
+    else { const f = typeof it.getAsFile === 'function' ? it.getAsFile() : null; if(f) roots.push(f); }
+  }
+  if(!roots.length) return [...(dt?.files || [])].map(file => ({ file, path: '' }));
+
+  const out = [];
+  for(const r of roots){
+    if(r instanceof File) out.push({ file: r, path: '' });
+    else await walkEntry(r, '', out);
+  }
+  return out;
+}
+
+function readAllDirEntries(reader){
+  return new Promise((resolve, reject) => {
+    const acc = [];
+    const read = () => reader.readEntries(batch => {
+      if(!batch.length) return resolve(acc);
+      acc.push(...batch);
+      read();   // readEntries 单次最多返回 100 条，必须循环读到空
+    }, reject);
+    read();
+  });
+}
+
+async function walkEntry(entry, prefix, out){
+  if(entry.isFile){
+    try{
+      const file = await new Promise((res, rej) => entry.file(res, rej));
+      out.push({ file, path: prefix ? prefix + '/' + file.name : file.name });
+    }catch(_){ /* 单文件读取失败（权限/被占用）跳过，不中断整目录 */ }
+    return;
+  }
+  if(entry.isDirectory){
+    const dirPath = prefix ? prefix + '/' + entry.name : entry.name;
+    const children = await readAllDirEntries(entry.createReader());
+    for(const c of children){
+      if(c.isFile || c.isDirectory) await walkEntry(c, dirPath, out);
+    }
+  }
 }
 
 /* ═══════════ 大文件分片上传 ═══════════
@@ -2636,45 +2725,107 @@ const UPLOAD_PART_RETRIES = 3;                // 单个分片失败重试次数
 const UPLOAD_CAPS = { bigEnabled: false, backend: 'r2' };  // 登录/保存设置时由后端刷新
 const chunkSupported = () => UPLOAD_CAPS.bigEnabled && UPLOAD_CAPS.backend !== 'webdav';
 
-function uploadFiles(files){
-  for(const file of files){
-    if(file.size > 100 * 1024 * 1024 && !chunkSupported()){
-      toast(t(UPLOAD_CAPS.bigEnabled ? 'backendNoBig' : 'bigUploadOff', {name: file.name}), 'err');
-      continue;
-    }
-    const item = document.createElement('div');
-    item.className = 'upload-item glass';
-    item.innerHTML = `${ficon(file.name)}<span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(file.name)}</span>
-      <div class="prog"><i></i></div><span class="pct">0%</span>`
-      + (file.size > UPLOAD_SINGLE_MAX && chunkSupported()
-          ? `<button class="btn sm danger" style="padding:2px 10px;font-size:12px;flex:none" title="${esc(t('cancel'))}">✕</button>`
-          : '');
-    $('#upload-list').prepend(item);
-    if(file.size > UPLOAD_SINGLE_MAX && chunkSupported()){
-      uploadChunked(file, item, item.querySelector('button'));
-    } else {
-      uploadSingle(file, item);
-    }
-  }
+/* ═══════════ 上传队列 ═══════════
+ * 单文件 → 一张独立进度卡；文件夹（多文件）→ 一张聚合进度卡（总字节进度 + 文件计数）。
+ * 并发 3：文件夹里成千上万个文件时不会瞬间打满浏览器连接池 / 触发后端限流。
+ */
+const UPLOAD_CONCURRENCY = 3;
+
+/** 找出一批文件的共同根目录（用户选中/拖入一个文件夹时即该文件夹名），否则返回 '' */
+function commonRootPath(entries){
+  if(!entries.length || !entries[0].path) return '';
+  const root = entries[0].path.split('/')[0];
+  if(!root || entries[0].path.indexOf('/') < 0) return '';
+  return entries.every(e => e.path && e.path.split('/')[0] === root) ? root : '';
 }
 
-/* ≤64MB：单请求直传（保持原逻辑） */
-function uploadSingle(file, item){
-  const xhr = new XMLHttpRequest();
-  xhr.open('POST', '/api/admin/upload');
-  xhr.setRequestHeader('X-File-Name', encodeURIComponent(file.name));
-  xhr.setRequestHeader('Content-Type', file.type || 'application/octet-stream');
-  xhr.upload.onprogress = e => {
-    const pct = Math.round(e.loaded / e.total * 100);
-    item.querySelector('.prog i').style.width = pct + '%';
-    item.querySelector('.pct').textContent = pct + '%';
+function uploadEntries(entries){
+  entries = (entries || []).filter(e => e && e.file);
+  const list = $('#upload-list');
+  if(!list){ toast(t('folderEmpty'), 'err'); return; }
+  if(!entries.length){ toast(t('folderEmpty'), 'err'); return; }
+
+  const single = entries.length === 1;
+  const totalBytes = entries.reduce((s, e) => s + e.file.size, 0) || 1;
+  const chunkable = !single || (entries[0].file.size > UPLOAD_SINGLE_MAX && chunkSupported());
+  const label = single ? (entries[0].path || entries[0].file.name) : (commonRootPath(entries) || t('nFiles', { n: entries.length }));
+
+  const card = document.createElement('div');
+  card.className = 'upload-item glass';
+  card.innerHTML = `${single ? ficon(entries[0].file.name) : '<span style="flex:none">📁</span>'}
+    <span class="name">${esc(label)}</span>
+    <div class="prog"><i></i></div><span class="pct">${single ? '0%' : '0/' + entries.length}</span>`
+    + (chunkable && single ? `<button class="btn sm danger" style="padding:2px 10px;font-size:12px;flex:none" title="${esc(t('cancel'))}">✕</button>` : '');
+  list.prepend(card);
+
+  const bar = card.querySelector('.prog i'), pct = card.querySelector('.pct');
+  const cancelBtn = card.querySelector('button');
+  let settled = 0, ok = 0, bad = 0, skip = 0;
+  const live = new Map();
+  const paint = () => {
+    let cur = settled;
+    live.forEach(v => { cur += v; });
+    const p = Math.min(100, Math.round(cur / totalBytes * 100));
+    bar.style.width = p + '%';
+    pct.textContent = single ? p + '%' : `${ok + bad + skip}/${entries.length}`;
   };
-  xhr.onload = () => {
-    if(xhr.status === 201){ item.querySelector('.pct').textContent = t('uploadDone'); toast(t('uploadOk', {name: file.name})); loadFiles(); }
-    else { item.querySelector('.pct').textContent = t('uploadFailShort'); toast(t('uploadFail', {name: file.name}), 'err'); }
+
+  const queue = entries.map((e, i) => ({ file: e.file, path: e.path, key: i }));
+  const total = queue.length;
+
+  const worker = async () => {
+    while(queue.length){
+      const task = queue.shift();
+      const file = task.file, name = task.path || file.name, key = task.key;
+      if(file.size > 100 * 1024 * 1024 && !chunkSupported()){
+        toast(t(UPLOAD_CAPS.bigEnabled ? 'backendNoBig' : 'bigUploadOff', { name: file.name }), 'err');
+        skip++; settled += file.size; live.delete(key); paint();
+        continue;
+      }
+      try{
+        await uploadOne(file, name,
+          loaded => { live.set(key, Math.max(0, Math.min(file.size, loaded))); paint(); },
+          single ? fn => { if(cancelBtn) cancelBtn.onclick = fn; } : null);
+        ok++;
+        if(single) toast(t('uploadOk', { name }));
+      }catch(err){
+        bad++;
+        if(single) toast(err && err.message === 'aborted' ? t('uploadAborted', { name }) : t('uploadFail', { name }), 'err');
+      }
+      live.delete(key); settled += file.size; paint();
+    }
   };
-  xhr.onerror = () => { item.querySelector('.pct').textContent = t('uploadFailShort'); toast(t('uploadFail', {name: file.name}), 'err'); };
-  xhr.send(file);
+
+  Promise.all(Array.from({ length: Math.min(UPLOAD_CONCURRENCY, total) }, worker)).then(async () => {
+    const clean = !bad && !skip;
+    if(clean) { bar.style.width = '100%'; card.classList.add('done'); }
+    pct.textContent = single
+      ? (clean ? t('uploadDone') : t('uploadFailShort'))
+      : (clean ? t('folderDone', { n: ok }) : t('folderFail', { n: bad + skip }));
+    if(!single) toast(clean ? t('folderDone', { n: ok }) : t('folderPartial', { ok, bad, skip }), clean ? undefined : 'err');
+    await refreshFilesTable();
+  });
+}
+
+/** 单文件上传入口：≤64MB 直传；更大且后端支持时走分片 */
+function uploadOne(file, name, onProgress, registerCancel){
+  return file.size > UPLOAD_SINGLE_MAX && chunkSupported()
+    ? uploadChunked(file, name, onProgress, registerCancel)
+    : uploadSingle(file, name, onProgress);
+}
+
+/* ≤64MB：单请求直传；onProgress(已传字节) */
+function uploadSingle(file, name, onProgress){
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', '/api/admin/upload');
+    xhr.setRequestHeader('X-File-Name', encodeURIComponent(name));
+    xhr.setRequestHeader('Content-Type', file.type || 'application/octet-stream');
+    xhr.upload.onprogress = e => { if(e.lengthComputable) onProgress?.(e.loaded); };
+    xhr.onload = () => { if(xhr.status === 201) resolve(); else reject(new Error('HTTP ' + xhr.status)); };
+    xhr.onerror = () => reject(new Error('network error'));
+    xhr.send(file);
+  });
 }
 
 /* 单个分片 PUT（XHR 以拿到上传进度）；resolve etag */
@@ -2695,12 +2846,9 @@ function putPart(key, uploadId, partNumber, blob, onprogress, registerXhr){
   });
 }
 
-/* >64MB：分片上传主流程 init → 逐片 PUT（失败重试）→ complete；失败/取消时 abort 清理孤儿分片 */
-async function uploadChunked(file, item, cancelBtn){
-  const setPct = pct => {
-    item.querySelector('.prog i').style.width = Math.min(100, Math.max(0, pct)) + '%';
-    item.querySelector('.pct').textContent = Math.min(100, Math.max(0, Math.round(pct))) + '%';
-  };
+/* >64MB：分片上传主流程 init → 逐片 PUT（失败重试）→ complete；失败/取消时 abort 清理孤儿分片
+ * onProgress(已传字节)；registerCancel(fn) 由调用方绑定取消按钮；返回 Promise，取消时 reject(Error('aborted')) */
+async function uploadChunked(file, name, onProgress, registerCancel){
   let aborted = false, activeXhr = null;
   const session = { key: '', uploadId: '' };
 
@@ -2708,38 +2856,38 @@ async function uploadChunked(file, item, cancelBtn){
     if(!session.key || !session.uploadId) return;
     try{ await api('/api/admin/upload/abort', { method:'POST', body: JSON.stringify({key: session.key, uploadId: session.uploadId}) }); }catch{}
   };
-  if(cancelBtn) cancelBtn.onclick = () => { aborted = true; try{ activeXhr?.abort(); }catch{} };
+  const cancel = () => { aborted = true; try{ activeXhr?.abort(); }catch{} };
+  registerCancel?.(cancel);
 
   try{
     // ① 初始化：后端创建 Multipart 会话
     const init = await api('/api/admin/upload/init', {
       method:'POST',
-      body: JSON.stringify({ name: file.name, mime: file.type || 'application/octet-stream', size: file.size })
+      body: JSON.stringify({ name, mime: file.type || 'application/octet-stream', size: file.size })
     });
-    if(aborted){ await cleanupSession(); return; }
+    if(aborted){ await cleanupSession(); throw new Error('aborted'); }
     session.key = init.key;
     session.uploadId = init.uploadId;
     const partSize = Number(init.partSize) > 0 ? Number(init.partSize) : 25 * 1024 * 1024;
-    const partPct = partSize / file.size * 100;   // 每片占进度条的比例
     const parts = [];
     let offset = 0, partNumber = 1;
     // ② 逐片上传（串行，单片失败退避重试）
     while(offset < file.size){
-      if(aborted){ await cleanupSession(); item.querySelector('.pct').textContent = t('uploadFailShort'); toast(t('uploadAborted', {name: file.name})); return; }
+      if(aborted){ await cleanupSession(); throw new Error('aborted'); }
       const end = Math.min(offset + partSize, file.size);
       const blob = file.slice(offset, end);
-      const basePct = offset / file.size * 100;
+      const base = offset;
       let etag = null;
       for(let attempt = 0; ; attempt++){
         try{
           etag = await putPart(session.key, session.uploadId, partNumber, blob,
-            loaded => setPct(basePct + (loaded / blob.size) * partPct),
+            loaded => onProgress?.(base + loaded),
             xhr => { activeXhr = xhr; });
           break;
         }catch(err){
-          if(aborted){ await cleanupSession(); return; }
+          if(aborted){ await cleanupSession(); throw new Error('aborted'); }
           if(attempt >= UPLOAD_PART_RETRIES) throw err;
-          toast(t('partRetry', {name: file.name, n: partNumber}));
+          toast(t('partRetry', {name, n: partNumber}));
           await new Promise(r => setTimeout(r, 1000 * (attempt + 1)));  // 线性退避
         }
       }
@@ -2747,22 +2895,16 @@ async function uploadChunked(file, item, cancelBtn){
       offset = end; partNumber++;
     }
     // ③ 组装 + 落库
-    if(aborted){ await cleanupSession(); return; }
-    setPct(100);
+    if(aborted){ await cleanupSession(); throw new Error('aborted'); }
+    onProgress?.(file.size);
     await api('/api/admin/upload/complete', {
       method:'POST',
-      body: JSON.stringify({ key: session.key, uploadId: session.uploadId, name: file.name, mime: file.type || 'application/octet-stream', parts })
+      body: JSON.stringify({ key: session.key, uploadId: session.uploadId, name, mime: file.type || 'application/octet-stream', parts })
     });
-    item.querySelector('.pct').textContent = t('uploadDone');
-    toast(t('uploadOk', {name: file.name}));
-    loadFiles();
   }catch(err){
     // 失败：放弃会话清理孤儿分片（后端 complete 失败也会自行 abort，这里是取消/网络断连场景）
     await cleanupSession();
-    if(!aborted){
-      item.querySelector('.pct').textContent = t('uploadFailShort');
-      toast(t('uploadFail', {name: file.name}), 'err');
-    }
+    throw err;
   }
 }
 

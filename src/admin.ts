@@ -53,15 +53,25 @@ async function readJson<T>(req: Request): Promise<Partial<T>> {
   }
 }
 
-/** 文件名清洗：去路径分隔符 / 控制字符，限长 */
+/**
+ * 文件名清洗：保留 / 作为目录分隔符（文件夹上传时存相对路径 a/b/c.txt），
+ * 逐段去控制字符、丢弃空段与 . / ..，单段限 120 字符、整体限 512 字符。
+ */
 function sanitizeName(name: string): string {
-  const cleaned = name
-    .replace(/[\\/]/g, "_")
+  const segs = String(name ?? "")
+    .replace(/\\/g, "/")
+    .split("/")
     // eslint-disable-next-line no-control-regex
-    .replace(/[\u0000-\u001f\u007f]/g, "")
-    .trim()
-    .slice(0, 180);
-  return cleaned || "unnamed";
+    .map((s) => s.replace(/[\u0000-\u001f\u007f]/g, "").trim().slice(0, 120))
+    .filter((s) => s && s !== "." && s !== "..");
+  const out: string[] = [];
+  let total = 0;
+  for (const s of segs) {
+    if (total + s.length + 1 > 512) break;   // 按整段截断，避免切断 UTF-16 代理对
+    out.push(s);
+    total += s.length + 1;
+  }
+  return out.join("/") || "unnamed";
 }
 
 /* ═══════ 大文件分片上传常量（Workers 平台单请求体硬上限 100MB，超过必须分片） ═══════ */
