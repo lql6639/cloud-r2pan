@@ -223,13 +223,14 @@ export async function handleOAuthCallback(req: Request, env: Env): Promise<Respo
   const setCookie = setCookieParts.join("; ");
   const clearRedirect = "cd_oauth_redirect=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0";
 
-  return new Response(null, {
-    status: 302,
-    headers: {
-      location: originalRedirect,
-      "set-cookie": [setCookie, clearRedirect].join(", "),
-    },
-  });
+  // 注意：必须用两条独立的 Set-Cookie。若拼成一个头（"a=1; Path=/, b=2; Path=/"），
+  // 浏览器会把整条 Set-Cookie 判为非法并丢弃，导致登录成功但会话 cookie 存不下来。
+  const headers = new Headers();
+  headers.set("location", originalRedirect);
+  headers.set("cache-control", "no-store");
+  headers.append("set-cookie", setCookie);
+  headers.append("set-cookie", clearRedirect);
+  return new Response(null, { status: 302, headers });
 }
 
 /* ═══════════ GET /oauth/session ═══════════ */
